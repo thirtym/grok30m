@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.17.5 — 2026-11-22
+
+**An Antigravity fork now carries the commands agy ran.**
+
+### Changed
+
+- **Editing an earlier prompt, branching from a reply and Continue in a new chat on Antigravity keep the commands.** The earlier turns sent to the new chat now include each command agy ran, at the point it ran, with its exit code (or how it ended) and the last 2,000 characters of its output, from a running chat or one reopened from history. Your prompts and its replies still come first: when they do not all fit in 64,000 characters, the same turns as before are kept, and the commands fill the room the words leave, newest turn first, lines before output. Commands a subagent ran, other tool output and images still stay behind.
+
 ## 4.17.4 — 2026-11-22
 
 **Every Antigravity chat runs on Google's agy CLI, and Antigravity can edit an earlier prompt, branch from a reply and continue in a new chat.**
