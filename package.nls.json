@@ -1,6 +1,6 @@
 {
-  "viewsContainers.afkPilot.title": "AFK Pilot",
-  "views.grok.chat.name": "AFK Pilot",
+  "viewsContainers.afkPilot.title": "Grok30m",
+  "views.grok.chat.name": "Chat",
   "views.grok.projects.name": "Projects",
   "commands.grok.continueOnPhone.title": "Continue on Phone",
   "commands.afkPilot.category": "AFK Pilot",
@@ -29,7 +29,7 @@
   "commands.grok._debugDummyPlan.title": "Debug — Show dummy plan card (for testing Approve/Reject/Cancel)",
   "commands.grok.composerForward.title": "Composer — Move Forward",
   "commands.grok.composerPreviousLine.title": "Composer — Move to Previous Line",
-  "configuration.afkPilot.title": "AFK Pilot",
+  "configuration.afkPilot.title": "Grok30m",
   "configuration.grok.homeDirectory.description": "Grok account home for this VS Code window. Set in Workspace settings (.vscode/settings.json) to use a separate account per repo. Requires an absolute path; ~ is expanded. Empty keeps the inherited GROK_HOME or Grok's default. Sign in from AFK Pilot after choosing a new folder. Changes require Reload Window. The extension stays disabled in untrusted workspaces; workspace settings take effect only after you trust the folder.",
   "configuration.grok.cliPath.description": "Path to the grok binary. Empty = auto-discover (~/.grok/bin/grok, then PATH).",
   "configuration.grok.codexCliPath.description": "Path to the OpenAI Codex binary. Empty = auto-discover on PATH, then in the newest OpenAI ChatGPT bundle installed by VS Code, Cursor, or remote VS Code.",
@@ -91,5 +91,15 @@
   "configuration.grok.autoCompactEnabled.description": "Compact at a token limit. Applies to conversations you start or reopen after changing it. This setting does not apply to Antigravity.",
   "configuration.grok.autoCompactAt.description": "Tokens of context. Applies to conversations you start or reopen after changing it.",
   "configuration.grok.deskAlerts.description": "Show alerts when a turn finishes, fails, or needs your input while you’re away from the conversation.",
-  "configuration.grok.voiceGoogleApiKey.markdownDescription": "Gemini API key for Google dictation. Empty uses the saved Antigravity Gemini API key, then `GEMINI_API_KEY` or `GOOGLE_API_KEY` from the workspace `.env` or host environment. On Google's free tier, Google may use your audio to improve its products."
+  "configuration.grok.voiceGoogleApiKey.markdownDescription": "Gemini API key for Google dictation. Empty uses the saved Antigravity Gemini API key, then `GEMINI_API_KEY` or `GOOGLE_API_KEY` from the workspace `.env` or host environment. On Google's free tier, Google may use your audio to improve its products.",
+  "views.grok.sessions.name": "Sessions",
+  "commands.grok.panel.open.title": "Grok30m: Open in Editor Tab",
+  "commands.grok.sidebar.open.title": "Grok30m: Open in Sidebar",
+  "commands.grok.checkForUpdates.title": "Grok30m: Check for Updates",
+  "configuration.grok.autoUpdate.markdownDescription": "Keep Grok30m current from the public GitHub Releases feed ([thirtym/grok30m](https://github.com/thirtym/grok30m/releases/latest)). Checks on this computer *and* on SSH remotes (each host has its own install). Turn off to only update when you run **Grok30m: Check for Updates**.",
+  "configuration.grok.preferredLocation.enumDescriptions.0": "Editor tab — chat stays open while you edit files (Claude Code style)",
+  "configuration.grok.preferredLocation.enumDescriptions.1": "Sidebar — original Grok layout with chat in the side panel",
+  "configuration.grok.preferredLocation.description": "Where Grok chat opens by default.",
+  "configuration.grok.sessionsSidebar.description": "Show session history in a dedicated Sessions sidebar view instead of the in-chat history dropdown.",
+  "configuration.grok.hideAutoSessions.description": "Hide automated sessions tagged [Auto:review], [Auto:deploy], or [Auto:robot] from session history. Toggle live in the Sessions sidebar."
 }

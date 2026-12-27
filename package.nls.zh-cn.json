@@ -1,6 +1,6 @@
 {
-  "viewsContainers.afkPilot.title": "AFK Pilot",
-  "views.grok.chat.name": "AFK Pilot",
+  "viewsContainers.afkPilot.title": "Grok30m",
+  "views.grok.chat.name": "Chat",
   "views.grok.projects.name": "项目",
   "commands.grok.continueOnPhone.title": "在手机上继续",
   "commands.afkPilot.category": "AFK Pilot",
@@ -29,7 +29,7 @@
   "commands.grok._debugDummyPlan.title": "调试 — 显示示例计划卡片（用于测试批准/拒绝/取消）",
   "commands.grok.composerForward.title": "输入框 — 向前移动",
   "commands.grok.composerPreviousLine.title": "输入框 — 移到上一行",
-  "configuration.afkPilot.title": "AFK Pilot",
+  "configuration.afkPilot.title": "Grok30m",
   "configuration.grok.homeDirectory.description": "Grok 账户在此 VS Code 窗口中的主目录。在 Workspace 设置（.vscode/settings.json）中设置，可为每个仓库使用独立账户。必须是绝对路径；会展开 ~。留空则沿用继承的 GROK_HOME 或 Grok 的默认目录。选择新文件夹后请在 AFK Pilot 中登录。更改需要重新加载窗口（Reload Window）。扩展在不受信任的工作区中保持禁用；工作区设置只在你信任该文件夹后才会生效。",
   "configuration.grok.cliPath.description": "grok 可执行文件的路径。留空 = 自动发现（先 ~/.grok/bin/grok，再 PATH）。",
   "configuration.grok.codexCliPath.description": "OpenAI Codex 可执行文件的路径。留空 = 先在 PATH 上自动发现，再查找 VS Code、Cursor 或远程 VS Code 安装的最新 OpenAI ChatGPT bundle。",
@@ -91,5 +91,15 @@
   "configuration.grok.autoCompactEnabled.description": "达到 token 上限时压缩对话。更改后对你新开始或重新打开的对话生效。此设置不适用于 Antigravity。",
   "configuration.grok.autoCompactAt.description": "上下文 token 数。更改后对你新开始或重新打开的对话生效。",
   "configuration.grok.deskAlerts.description": "你离开对话期间，回合完成、失败或需要你输入时显示提醒。",
-  "configuration.grok.voiceGoogleApiKey.markdownDescription": "Google 听写使用的 Gemini API 密钥。留空则先使用已保存的 Antigravity Gemini API 密钥，再使用工作区 `.env` 或主机环境中的 `GEMINI_API_KEY` 或 `GOOGLE_API_KEY`。在 Google 的免费层级上，Google 可能会使用你的音频来改进其产品。"
+  "configuration.grok.voiceGoogleApiKey.markdownDescription": "Google 听写使用的 Gemini API 密钥。留空则先使用已保存的 Antigravity Gemini API 密钥，再使用工作区 `.env` 或主机环境中的 `GEMINI_API_KEY` 或 `GOOGLE_API_KEY`。在 Google 的免费层级上，Google 可能会使用你的音频来改进其产品。",
+  "views.grok.sessions.name": "Sessions",
+  "commands.grok.panel.open.title": "Grok30m: Open in Editor Tab",
+  "commands.grok.sidebar.open.title": "Grok30m: Open in Sidebar",
+  "commands.grok.checkForUpdates.title": "Grok30m: Check for Updates",
+  "configuration.grok.autoUpdate.markdownDescription": "Keep Grok30m current from the public GitHub Releases feed ([thirtym/grok30m](https://github.com/thirtym/grok30m/releases/latest)). Checks on this computer *and* on SSH remotes (each host has its own install). Turn off to only update when you run **Grok30m: Check for Updates**.",
+  "configuration.grok.preferredLocation.enumDescriptions.0": "Editor tab — chat stays open while you edit files (Claude Code style)",
+  "configuration.grok.preferredLocation.enumDescriptions.1": "Sidebar — original Grok layout with chat in the side panel",
+  "configuration.grok.preferredLocation.description": "Where Grok chat opens by default.",
+  "configuration.grok.sessionsSidebar.description": "Show session history in a dedicated Sessions sidebar view instead of the in-chat history dropdown.",
+  "configuration.grok.hideAutoSessions.description": "Hide automated sessions tagged [Auto:review], [Auto:deploy], or [Auto:robot] from session history. Toggle live in the Sessions sidebar."
 }
