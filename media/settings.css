@@ -433,6 +433,12 @@ body.settings-page .settings-surface {
   line-height: 1.4;
 }
 
+.settings-install-progress {
+  display: block;
+  max-width: 100%;
+  accent-color: var(--vscode-progressBar-background);
+}
+
 .settings-mcp {
   display: grid;
   gap: 12px;
@@ -554,6 +560,16 @@ body.settings-page .settings-surface {
 }
 
 .settings-connector-key-docs {
+  color: var(--vscode-textLink-foreground, #3794ff);
+}
+
+.settings-row-links {
+  margin-top: 3px;
+  color: var(--vscode-descriptionForeground, #969696);
+  line-height: 1.4;
+}
+
+.settings-row-link {
   color: var(--vscode-textLink-foreground, #3794ff);
 }
 

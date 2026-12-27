@@ -117,6 +117,8 @@ The goal of layers (1)+(2) is to make the protocol surface and UI logic regressi
   restore that exact text. An inexact match re-emits on purpose — the failure
   direction has to be a repeated bubble, never a lost prompt.
 - Fixtures for external artifacts mirror the real artifact listing and layout, including multi-platform bundles and the Codex package structure; idealized fixture layouts are insufficient.
+- Managed Codex tests fake the release endpoint and archive downloads while exercising real verification, atomic publication, pruning, and upgrade markers in temporary storage. `codex-managed-installer.test.ts`, `codex-managed-upgrade.test.ts`, and `codex-cli-locator.test.ts` cover lookup validation and fallback, the fresh install, failed and bounded upgrades, numeric version ordering, and selection of the working binary. `provider-cli-update.test.ts` checks the host's background handoff and Settings target. The existing Settings DOM suite covers the shared update row on local and remote surfaces.
+- The operator check for the packaged Codex and adapter is `npm run smoke:acp -- --provider=codex`. Set `CODEX_CLI_PATH` to the SHA-256-verified Codex binary in temporary storage and `CODEX_HOME` to an isolated home with test credentials. Evidence is written under `.verification/acp-smoke/`.
 - Every new filesystem or network stream has fault-injection coverage for its asynchronous error paths.
 - **A green `tsc --noEmit` says nothing about this directory.** `tsconfig.json` is `include: ["src/**/*"]`, and vitest transpiles with esbuild rather than typechecking — so a type error in a test file passes every gate we run. A duplicate import in a test survived six of them. Read test code as unchecked code.
 - **Colour is checked by looking, not only by reasoning** (`npm run e2e:hc-colour`). It renders the shipped `media/chat.css` in real Chromium against the REAL palette values from VS Code's bundled workbench — Dark Modern and Dark High Contrast — and measures each mark's contrast against the surface behind it. #139 was diagnosed from theme data alone (`button.background` is literally `Color.black` for hcDark) and that was right, but reading a token value is a weaker claim than a picture: measured, the active effort dots and the popover check sat at **1.14:1** against the popover in High Contrast, which is not "hard to see" but invisible. After the fix, 7.01:1 there and 4.99:1 in Dark Modern (from 2.39:1, so standard dark is a modest brightening, not a regression). Frames land in `.screens/`. It is not a live VS Code window, so it cannot catch a theme overriding something we did not model — what it catches is us using a colour in a role its own theme never promised.
@@ -230,6 +232,10 @@ The wire format is the highest-value test surface: ACP changes break everything 
 ### Antigravity ACP server and CLI
 
 The managed fixture checks catalog, per-family effort, native modes, key and Google setup, skills, and reopen. The CLI fixture uses real ACP transport for the CLI's mode and effort IDs, advertised commands, paged history and replay, and the early steering response and live echo. The host send tests cover fallback and a held send released once after the final steering response. Meter tests split the quota reply across the RPC response and exercise isolation, concurrent reads, restart, lost create response, deletion and cache identity. The installer tests pin all six archives and preserve fallback. The live opt-in checks above use the owner's installed programs and sign-ins.
+
+`test/agy-cli-lifecycle.test.ts` injects fake child processes into the real lifecycle code. It checks both installer commands, version verification, process-tree cancellation and the updater deadline. `test/session-start-retry.test.ts` runs the real host startup and approval handlers against an in-process ACP stand-in. It checks migration, concurrent install sharing, fallback and retry, first-launch update ordering, CLI sign-in routing, and Auto accept defaults and grants. `test/agy-host.test.ts` checks progress frames, cloud OAuth handoff and the first-key managed install. `test/agy-provider.dom.test.ts` exercises setup and the Providers row with old and new host frames on desk and phone. These are part of `npm test` and invoke neither Google's installer nor `agy update`.
+
+For the live CLI Auto accept check, set `AGY_SMOKE_PROGRAM=cli` and `AGY_SMOKE_SCENARIO=auto-accept` and run `npm run smoke:acp -- --provider=agy`. It uses the CLI's existing sign-in, asks for a shell command (the CLI's default mode edits workspace files without asking), requires a real `allow_once` permission and checks that the command made its scratch folder. The smoke turns off the CLI's own background updater in its child environment.
 
 ### DeepSeek
 
@@ -491,6 +497,14 @@ posted.
 - Per-platform `ffmpeg` arg construction (DirectShow/dshow on Windows, others elsewhere) + DirectShow device-list parsing
 - API-key resolution order (`grok.voiceApiKey` → `GROK_VOICE_API_KEY` → `XAI_API_KEY`)
 - `parseVoiceCommand` / trailing send-phrase detection — the two-word "grok send", tolerant of the "send"→"sent" mishearing, with trailing punctuation kept-not-doubled
+
+### Voice backend coverage (in `npm test`)
+
+- `test/stt-backend.test.ts` covers Auto and strict choices for every provider and credential combination, plus the Google credential priority.
+- `test/google-voice.test.ts` uses an in-process loopback WebSocket server with a fake key. It exercises the production adapter, setup acknowledgement, redaction, raw PCM, transcript revisions, final-only sending, Stop and Cancel, and HTTP and WebSocket rejection. It also checks WAV decoding for recorded clips.
+- `test/voice-routing-host.test.ts` exercises desk and phone routing with fake capture and transcription. It checks the old and new renderer views of availability, saved-key reuse, scoped PCM ownership, setup guidance, and hands-free restarts.
+- `test/voice-settings.dom.test.ts` drives the shared Settings and composer in a simulated DOM. It covers the Google capability gate, desk-only key entry, free-tier disclosure, phone acknowledgement, and missing-key prompts.
+- The [Google file probe](research/google-voice.md#owner-probe) reaches the real Gemini API with an operator-supplied key and stays outside the automated suite.
 
 ### `test/voice-ui.dom.test.ts` — mic button + composer in a real DOM (28 tests)
 

@@ -799,9 +799,13 @@
       actionLabel: "Open voice settings",
       describe: (s) => (s && s.voiceConfigured)
         ? "Voice is ready on this machine."
+        : typeof s?.voiceBackendState?.hasGoogle === "boolean"
+          ? "Voice needs a Gemini or OpenAI API key, an xAI key, or a signed-in Grok account before the mic can start."
         : "Voice needs a key or a signed-in Grok account before the mic can start.",
       visible: (s, env) => !!(env && !env.isRemote && !env.isDesktop),
-      message: () => ({ type: "openSettings", section: "grok.voiceApiKey" }),
+      message: s => ({ type: "openSettings", section: s?.voiceBackendState?.googlePreference === "google"
+        || (s?.voiceBackendState?.hasGoogle !== undefined && s.voiceBackendState.preference === "auto" && s.voiceBackendState.provider === "agy")
+        ? "grok.voiceGoogleApiKey" : "grok.voiceApiKey" }),
     },
     {
       id: "voiceConfiguredStatus",
@@ -1155,10 +1159,18 @@
       id: "providerAgy", category: "providers", logo: "agy", provider: "agy",
       title: "Antigravity", vendor: "Google", description: "", kind: "action", keepOpen: true,
       visible: (s, env) => !!(env && (!env.isRemote || providerOf(s, "agy").remoteSetup === true) && env.providersKnown && agyAdvertised(s)),
-      describe: (s) => providerDescription(providerOf(s, "agy")),
-      local: (s, env) => env && (env.isRemote || env.isDesktop) && !providerConnectedNow(s, "agy") ? "connectWizard:agy" : "",
-      actionLabel: (s) => providerAction(providerOf(s, "agy")),
-      message: (s, env) => ({ type: providerConnectedNow(s, "agy") ? (env.isRemote && providerOf(s, "agy").keepsCliSignIn === true ? "disconnectProvider" : "logout") : "runGrokLogin", provider: "agy" }),
+      describe: (s) => {
+        const provider = providerOf(s, "agy");
+        const cli = provider.agyCli;
+        if (cli?.installing) return "Installing the Antigravity CLI…";
+        const description = providerDescription(provider);
+        if (cli?.reason) return description + " " + cli.reason;
+        return cli?.version ? "Antigravity CLI v" + cli.version + ". " + description : description;
+      },
+      local: (s, env) => env && (env.isRemote || env.isDesktop) && !providerOf(s, "agy").agyCli?.installing && !providerConnectedNow(s, "agy") ? "connectWizard:agy" : "",
+      actionLabel: (s) => providerOf(s, "agy").agyCli?.installing ? "Cancel" : providerAction(providerOf(s, "agy")),
+      message: (s, env) => providerOf(s, "agy").agyCli?.installing ? { type: "cancelAgyInstall" }
+        : ({ type: providerConnectedNow(s, "agy") ? (env.isRemote && providerOf(s, "agy").keepsCliSignIn === true ? "disconnectProvider" : "logout") : "runGrokLogin", provider: "agy" }),
     },
     {
       id: "providerAgyStatus", category: "providers", logo: "agy", provider: "agy",
@@ -3300,8 +3312,34 @@
     const desc = document.createElement("div");
     desc.className = "settings-row-desc";
     desc.textContent = rowDescription(row, snapshot, env);
+    if (row.id === "providerAgy" && providerOf(snapshot, "agy").agyCli?.installing) {
+      desc.setAttribute("role", "status");
+      const progress = document.createElement("progress");
+      progress.className = "settings-install-progress";
+      progress.setAttribute("aria-label", "Installing the Antigravity CLI");
+      desc.appendChild(progress);
+    }
     title.appendChild(name);
     title.appendChild(desc);
+    // Optional "where to get it" links under the description, as the key
+    // connectors' "Get a token at" line does. Clicks open outside the webview.
+    const links = typeof row.links === "function" ? row.links(snapshot, env) : row.links;
+    if (Array.isArray(links) && links.length) {
+      const line = document.createElement("div");
+      line.className = "settings-row-links";
+      links.forEach((link, i) => {
+        if (i) line.appendChild(document.createTextNode(" · "));
+        const a = document.createElement("a");
+        a.className = "settings-row-link";
+        a.href = link.href;
+        a.dataset.href = link.href;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        a.textContent = link.label;
+        line.appendChild(a);
+      });
+      title.appendChild(line);
+    }
     const control = document.createElement("div");
     control.className = "settings-row-control";
     const value = rowValue(row, snapshot);
@@ -3314,7 +3352,7 @@
       select.className = "settings-select";
       select.setAttribute("aria-label", row.title);
       select.disabled = !enabled;
-      for (const opt of row.options || []) {
+      for (const opt of row.optionsFor?.(snapshot) || row.options || []) {
         const option = document.createElement("option");
         option.value = opt.value;
         option.textContent = opt.label;
@@ -4107,7 +4145,7 @@
               paint();
               return;
             }
-            if (row.provider && !(env && env.isRemote)
+            if (row.provider && !(env && env.isRemote) && !(row.provider === "agy" && providerOf(snapshot, "agy").agyCli?.installing)
               && providerOf(snapshot, row.provider).connected
               && !providerConnectedNow(snapshot, row.provider)) {
               PROVIDER_TERMINAL.id = row.provider;
@@ -4405,6 +4443,14 @@
         });
       });
       body.querySelectorAll(".settings-connector-key-docs").forEach((link) => {
+        link.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const url = link.dataset.href || link.href;
+          if (url) openExternalHref(url);
+        });
+      });
+      body.querySelectorAll(".settings-row-link").forEach((link) => {
         link.addEventListener("click", (e) => {
           e.preventDefault();
           e.stopPropagation();
