@@ -5,6 +5,11 @@ Upstream base at fork time: [`56d2b4f`](https://github.com/phuryn/grok-build-vsc
 
 Full upstream history: [README.upstream.md](README.upstream.md) and the [upstream repo](https://github.com/phuryn/grok-build-vscode).
 
+## 2.1.47
+
+- **Merge community 4.17.15** (auto-sync).
+- **Grok30m UX kept:** editor-tab chat, Sessions sidebar, hide automated sessions.
+
 ## 2.1.46
 
 - **Merge community 4.17.14** (auto-sync).
