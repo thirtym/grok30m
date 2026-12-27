@@ -9,6 +9,7 @@ import { MuseBackend, withMuseCredentialBackend } from "./muse-backend";
 import { locateMuseCli, parseMuseVersionOutput } from "./muse-cli-locator";
 import { museInstallCommand } from "./muse-install";
 import { AgyBackend, agyProfile, agyProfileDir, agySessionsFor, listAgyCatalog, locateAgyCli, type AgyProfile } from "./agy-backend";
+import { FIRST_PROMPT_EDIT } from "./fork-points";
 import { buildAgyForkHandoff } from "./agy-fork";
 import { AGY_HANDOFF_MARKER } from "./agy-handoff";
 import { restoreAgySkillShortcuts } from "./agy-skills";
@@ -54,7 +55,7 @@ import {
 import { CODEX_MANAGED_UPGRADE_TIMEOUT_MS, claimManagedCodexUpgrade, updateManagedCodexOnUpgrade } from "./codex-managed-upgrade";
 import { CLI_NPM_PACKAGE, cliUpdatePlan, selfUpdateArgs } from "./cli-update-plan";
 import { warmCodexModelCache } from "./codex-model-cache";
-import { CLAUDE_ACP_ADAPTER_VERSION, CLAUDE_PINNED_CLI_VERSION, ClaudeBackend, isClaudeCredentialError } from "./claude-backend";
+import { CLAUDE_ACP_ADAPTER_VERSION, CLAUDE_PINNED_CLI_VERSION, CLAUDE_USAGE_MIN_INTERVAL_MS, ClaudeBackend, isClaudeCredentialError } from "./claude-backend";
 import { locateClaudeCli, parseClaudeVersionOutput } from "./claude-cli-locator";
 import { warmClaudeModelCache } from "./claude-model-cache";
 import {
@@ -140,7 +141,7 @@ import { DEEPSEEK_API_KEY_SECRET, deepseekKey, validDeepSeekKey, isDeepSeekCrede
 import { locateDeepSeek, installManagedDeepSeek, DEEPSEEK_VERSION } from "./deepseek-managed-installer";
 import { MediaRef, adapterCompactSignal, adapterContextOccupancy, agentTimestampMsFromMeta, autoCompactStartedNote, childStreamFromRoute, commandOutputForToolCall, commandOutputFromLiveTerminal, contextUsedFromCompactNotification, enforceCompleteSessionCost, errorDetail, gateZeroTokenMeta, isAuthErrorText, isCredentialError, isIncompatibleAgentError, isResumeNotFound, isRateLimitError, isSubagentLifecycleUpdate, occupancyFromAdapterTurn, parseSessionInfoContext, permissionOutcomeFor, promptErrorText, rateLimitNoticeText, sessionInfoCacheFresh, sumUsage, summarizeBackgroundCommand, usageIsRealMeasurement, type UpdateRoute } from "./acp-dispatch";
 import { createMcpPrepareState, prepareMcpToolCall } from "./mcp-tool";
-import { CODEX_ASK_APPROVAL_PREF_KEY, CODEX_MODE_WAITS_FOR_PLAN, EFFORT_PREFS_KEY, MUSE_MODE_PREF_KEY, MUSE_ON_REQUEST_UNAVAILABLE, museSandboxUnavailable, museOnRequestUnavailable, resolvedDefaultMode, configWriteTarget, isMuseModeId, modeToRemember, rememberedEffort, sessionModes, startsInNativeAuto, startsInYolo, musePosture, museShellSandboxEnabled, usesClientAutoAccept, type ModeId, type MuseSettings, type EffortPrefs } from "./mode-prefs";
+import { CODEX_ASK_APPROVAL_PREF_KEY, CODEX_MODE_WAITS_FOR_PLAN, EFFORT_PREFS_KEY, MODEL_EFFORT_PREFS_KEY, MUSE_MODE_PREF_KEY, MUSE_ON_REQUEST_UNAVAILABLE, museSandboxUnavailable, museOnRequestUnavailable, resolvedDefaultMode, configWriteTarget, isMuseModeId, modeToRemember, rememberedEffort, rememberedModelEffort, withModelEffort, sessionModes, startsInNativeAuto, startsInYolo, musePosture, museShellSandboxEnabled, usesClientAutoAccept, type ModeId, type MuseSettings, type EffortPrefs, type ModelEffortPrefs } from "./mode-prefs";
 import { supportsApprovalModeSwitching } from "./acp-backend";
 import { beginAuthRecovery, oauthShadowsXaiApiKey } from "./auth-recovery";
 import {
@@ -837,6 +838,9 @@ function guessMediaMime(p: string): string {
     default: return "image/png";
   }
 }
+
+/** A new chat that names its own agent, model and folder (first-prompt Edit). */
+type NewChatSpawn = { provider: AcpProvider; modelId?: string; cwd: string; draft: string };
 
 export class GrokSidebar {
   public static readonly viewId = "grok.chat";
@@ -1614,6 +1618,7 @@ export class GrokSidebar {
 
     try {
       const session = this.newLocalSession();
+      session.fromRoutine = true;
       this.pool.add(session);
       this.setSessionCwd(session, routine.cwd, this.workspaceRoot());
       session.provider = routine.provider;
@@ -1659,6 +1664,8 @@ export class GrokSidebar {
 
       let started = false;
       await this.handleSend(routine.prompt, false, session, "local", undefined, undefined, () => { started = true; });
+      // From here the conversation is the person's: what they pick in it counts.
+      session.fromRoutine = false;
       // `handleSend` CATCHES a failed turn — it renders the error and resolves
       // normally — so awaiting it says nothing about whether the turn worked.
       // Reporting every one of those as a success would put a green tick on the
@@ -3346,12 +3353,17 @@ export class GrokSidebar {
     } satisfies ProjectProviderDefaults);
   }
 
-  private defaultEffortForProvider(provider: AcpProvider): string {
-    return rememberedEffort(
+  /** The level this model was last used at, else the provider's last level. */
+  private defaultEffortForProvider(provider: AcpProvider, modelId?: string): string {
+    return this.rememberedEffortForModel(provider, modelId) ?? rememberedEffort(
       this.state.get<EffortPrefs>(EFFORT_PREFS_KEY),
       provider,
       this.host.getConfiguration("grok").get<string>("defaultEffort", ""),
     );
+  }
+
+  private rememberedEffortForModel(provider: AcpProvider, modelId: string | undefined): string | undefined {
+    return rememberedModelEffort(this.state.get<ModelEffortPrefs>(MODEL_EFFORT_PREFS_KEY), provider, modelId);
   }
 
   /** Persist a picker choice where the next read will actually find it.
@@ -3366,7 +3378,15 @@ export class GrokSidebar {
     await cfg.update(key, value, configWriteTarget(cfg.inspect<string>(key)));
   }
 
-  private async rememberProviderEffort(provider: AcpProvider, level: string): Promise<void> {
+  private async rememberModelEffort(provider: AcpProvider, modelId: string, level: string): Promise<void> {
+    await this.state.update(
+      MODEL_EFFORT_PREFS_KEY,
+      withModelEffort(this.state.get<ModelEffortPrefs>(MODEL_EFFORT_PREFS_KEY), provider, modelId, level),
+    );
+  }
+
+  private async rememberProviderEffort(provider: AcpProvider, level: string, modelId?: string): Promise<void> {
+    if (modelId) await this.rememberModelEffort(provider, modelId, level);
     if (provider === "grok") {
       await this.rememberGrokConfig("defaultEffort", level);
       return;
@@ -4209,9 +4229,16 @@ export class GrokSidebar {
       return;
     }
     try {
-      await client.setModel(modelId);
-      await this.rememberProjectProvider(this.sessionCwd(session), provider, modelId);
-      if (provider === "grok") await this.rememberGrokConfig("defaultModel", modelId);
+      // The model being left keeps the level it ran at, so coming back to it
+      // brings that level back even when nobody picked it by hand.
+      const leaving = client.currentModelId;
+      const leavingLevel = client.currentReasoningEffort;
+      await client.setModel(modelId, this.rememberedEffortForModel(provider, modelId));
+      if (!session.fromRoutine) {
+        if (leaving && leavingLevel) await this.rememberModelEffort(provider, leaving, leavingLevel);
+        await this.rememberProjectProvider(this.sessionCwd(session), provider, modelId);
+        if (provider === "grok") await this.rememberGrokConfig("defaultModel", modelId);
+      }
     } catch (e) {
       if (!isIncompatibleAgentError(e)) {
         this.reportRequester(requester, "error", `Failed to set model: ${(e as Error).message}`);
@@ -4278,13 +4305,13 @@ export class GrokSidebar {
     if (newLevel && session.client?.currentModelSupportsEffort()) {
       const applied = await session.client.setReasoningEffort(newLevel).catch(() => false);
       if (applied) {
-        await this.rememberProviderEffort(session.provider, newLevel);
+        await this.rememberProviderEffort(session.provider, newLevel, session.client?.currentModelId);
         return;
       }
     }
 
     if (this.pendingAgyForkHandoff(session)) {
-      await this.rememberProviderEffort(session.provider, newLevel);
+      await this.rememberProviderEffort(session.provider, newLevel, session.client?.currentModelId);
       await this.startSession(session.activeSessionId, session);
       return;
     }
@@ -4294,7 +4321,7 @@ export class GrokSidebar {
       // history (a dead client on a session WITH history must keep that history).
       const wasEmpty = !session.hasHistory;
       const discardId = session.activeSessionId;
-      await this.rememberProviderEffort(session.provider, newLevel);
+      await this.rememberProviderEffort(session.provider, newLevel, session.client?.currentModelId);
       if (wasEmpty && usesAdapterHistory(session.provider)) {
         await this.discardAdapterEmptySession(session.provider, discardId, this.sessionCwd(session), session.client);
       }
@@ -4313,7 +4340,7 @@ export class GrokSidebar {
     }
     const mode = await this.pickRestartMode("Changing reasoning effort requires restarting the session.");
     if (!mode) return; // dismissed — leave the remembered effort untouched
-    await this.rememberProviderEffort(session.provider, newLevel);
+    await this.rememberProviderEffort(session.provider, newLevel, session.client?.currentModelId);
     await this.restartSession(mode, session);
   }
 
@@ -6007,6 +6034,61 @@ Only continue if you trust this code.`,
   }
 
   private pendingForkDrafts?: Set<string>;
+
+  /** Agents whose later prompts can be edited in a new chat get the same on
+   *  their first prompt. Grok edits by rewinding the conversation instead. */
+  private firstPromptEditable(session: Session): boolean {
+    return session.provider !== "grok" && supportsFork(session.provider)
+      && (session.provider === "agy" || session.client?.supportsTurnFork?.() === true);
+  }
+
+  /** There is no reply before a first prompt to branch from, so editing it is
+   *  a new chat on the same agent, model and folder, with the prompt in the
+   *  composer. The original conversation is left as it is. */
+  private async editFirstPromptInNewChat(
+    session: Session, origin: MsgOrigin, requester: RemoteRequester | undefined, text: string,
+  ): Promise<void> {
+    // Offered only where this host put the point on the first bubble; a parked
+    // conversation keeps it even without a live process.
+    const offered = session.buffer.find(frame =>
+      (frame.type === "userMessage" || frame.type === "userMessageChunk") && frame.forkBefore === FIRST_PROMPT_EDIT);
+    if (!session.activeSessionId || !offered) {
+      return void this.reportRequester(requester, "info", "This prompt can't be edited in a new chat.");
+    }
+    const agyShortcuts = session.provider === "agy" && offered.type === "userMessageChunk";
+    const spawn: NewChatSpawn = {
+      provider: session.provider,
+      modelId: session.client?.currentModelId || undefined,
+      cwd: this.sessionCwd(session),
+      draft: agyShortcuts && text ? restoreAgySkillShortcuts(text) : text,
+    };
+    const parentName = this.sessionDisplayName(session);
+    if (origin === "remote") {
+      const current = requester && this.resolveRemoteRequester(requester);
+      if (!current || this.remoteClients.active(current) !== session) return;
+      await this.newRemoteSession(current, true, undefined, spawn);
+    } else {
+      if (this.focused !== session) return;
+      await this.newFocusedSession(origin, undefined, undefined, spawn);
+    }
+    this.reportRequester(
+      requester,
+      "info",
+      "Your prompt is in a new chat, ready to edit and send. The original conversation is unchanged"
+        + (parentName ? ` and is in your session history as "${parentName}".` : " and is in your session history.")
+        + " Attachments stay with the original message. Add them again if needed.",
+    );
+  }
+
+  /** The prompt goes in as a parked draft named by the new chat's id, the
+   *  route a fork's Edit uses: the composer can still be bound to the chat
+   *  being left when it arrives, and a draft without an id would land there. */
+  private async handSpawnDraft(session: Session, spawn: NewChatSpawn, recipient: RemoteRequester | "local"): Promise<void> {
+    const id = session.activeSessionId;
+    if (!id || !spawn.draft) return;
+    await this.rememberQueuedDraft(id, spawn.draft);
+    this.restorePersistedDraft(session, recipient);
+  }
 
   private agyEditPoint(session: Session, steer = false): string | undefined {
     return !steer && session.forkPoints.observed.size ? randomUUID() : undefined;
@@ -12259,7 +12341,10 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
       modelId = defaultModel || catalog?.currentModelId;
       modelWindow = resumedWindow ?? catalog?.models.find(model => model.modelId === modelId)?.totalContextTokens;
     }
-    const effortStr = this.defaultEffortForProvider(session.provider);
+    const effortStr = this.defaultEffortForProvider(
+      session.provider,
+      defaultModel || this.state.get<ProviderModelCache>(PROVIDER_MODEL_CACHE_KEY, {})[session.provider]?.currentModelId,
+    );
     const effort = effortStr ? (effortStr as EffortLevel) : undefined;
     // Transient spawn/init after an update can throw once; retry the plain
     // failure only (auth and the Windows stdio pin keep their own paths).
@@ -12433,7 +12518,7 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
     });
     client.on("modelChanged", (id) => {
       if (gen !== session.gen) return;
-      this.emit(session, { type: "modelChanged", modelId: id });
+      this.emit(session, { type: "modelChanged", modelId: id, effort: client.currentReasoningEffort ?? "" });
       if (compactAt !== undefined && client.autoCompactThreshold?.() !== undefined) this.emit(session, { type: "contextUsage" });
       if (session.provider === "deepseek") this.emit(session, sessionModeMessage(session, this.displayMode(session)));
       // Antigravity's meter shows the quota of the model in use; another model may draw on the other one.
@@ -12590,10 +12675,16 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
       // (Old transcripts written under the session-scoped scheme still render
       // correctly — the previews below are matched to the tags found in the
       // very same text, whatever numbers that text happens to carry.)
+      // The first prompt has no reply before it to fork from. Its Edit opens a
+      // new chat on the same agent instead (editFirstPromptInNewChat).
+      const firstPrompt = fork.startsMessage && !fork.forkBefore && session.replayUserCounted
+        && session.userMessageCount === 1 && !session.replayUserIsInterjection && this.firstPromptEditable(session)
+        ? { forkBefore: FIRST_PROMPT_EDIT } : {};
       this.emit(session, {
         type: "userMessageChunk",
         text,
         ...fork,
+        ...firstPrompt,
         ...(session.provider === "muse" && session.replayUserIsInterjection ? { forkBefore: undefined } : {}),
         timestampMs: agentTimestampMsFromMeta(meta),
         images: historyImagePreviews(
@@ -12784,7 +12875,8 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
     });
     client.on("subscriptionUsage", (windows: SubscriptionWindow[]) => {
       if (gen !== session.gen || session.client !== client || session.replaying) return;
-      session.subscriptionUsage?.observe(windows);
+      if (session.provider === "claude") session.subscriptionUsage?.merge(windows);
+      else session.subscriptionUsage?.observe(windows);
       this.publishSubscriptionUsage(session);
     });
     client.on("adapterUsageUpdate", (used: number, window?: number) => {
@@ -13711,6 +13803,10 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
       case "forkAtReply":
         if (typeof msg.sessionId !== "string" || !msg.sessionId || this.refuseMismatchedSessionId(msg.sessionId, session, requester)) break;
         if (msg.draft !== undefined && typeof msg.draft !== "string") break;
+        if (msg.messageId === FIRST_PROMPT_EDIT) {
+          await this.editFirstPromptInNewChat(session, origin, requester, msg.draft ?? "");
+          break;
+        }
         await this.forkFocusedSession(session, requester, msg);
         break;
       case "newWorktreeSession":
@@ -13801,7 +13897,7 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
         if (!session.replaying) await session.client?.stopDelegatedWork(msg);
         break;
       case "refreshSubscriptionUsage":
-        void this.refreshSubscriptionUsage(session);
+        void this.refreshSubscriptionUsage(session, true);
         break;
       case "refreshContextDetails":
         if (session.provider === "grok") {
@@ -14034,7 +14130,7 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
         // before this handler yields, or a `send` posted behind it sees none.
         await this.trackPickerChange((async () => {
           const before = session.activeSessionId;
-          if (typeof effort === "string") await this.rememberProviderEffort(provider, effort);
+          if (typeof effort === "string") await this.rememberProviderEffort(provider, effort, msg.modelId || undefined);
           await this.switchModel(msg.modelId, session, requester, provider);
           if (typeof effort === "string" && session.activeSessionId === before) {
             await this.applyEffort(effort, session, origin, clientId, requester);
@@ -19957,11 +20053,14 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
     const isFirstSend = !session.hasHistory;
     session.hasHistory = true;
     if (isFirstSend) {
-      void this.rememberProjectProvider(
-        this.sessionCwd(session),
-        session.provider,
-        session.client?.currentModelId,
-      );
+      // A routine's agent is the routine's, never the project's next New chat.
+      if (!session.fromRoutine) {
+        void this.rememberProjectProvider(
+          this.sessionCwd(session),
+          session.provider,
+          session.client?.currentModelId,
+        );
+      }
       if (session.client?.sessionId) {
         this.emit(session, {
           type: "session",
@@ -19985,7 +20084,8 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
     const sentChips = chips.filter((c) => !c.hidden);
     session.userMessageCount += 1;
     session.inUserMessage = false; // live send isn't part of the streamed-chunk count path
-    const forkBefore = session.provider === "agy" ? this.agyEditPoint(session) : session.forkPoints.startPrompt();
+    const forkBefore = (session.provider === "agy" ? this.agyEditPoint(session) : session.forkPoints.startPrompt())
+      ?? (isFirstSend && this.firstPromptEditable(session) ? FIRST_PROMPT_EDIT : undefined);
     this.emit(session, { type: "userMessage", text, chips: sentChips, submissionId, ...(forkBefore ? { forkBefore } : {}) });
     this.emit(session, { type: "agentStart" });
     // The token, not the status, is what says a turn is running from here on —
@@ -22789,7 +22889,7 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
     this.emit(session, subscriptionUsageMessage(session));
   }
 
-  private async refreshSubscriptionUsage(session: Session): Promise<void> {
+  private async refreshSubscriptionUsage(session: Session, pulled = false): Promise<void> {
     const binding = session.subscriptionUsage;
     const client = session.client;
     this.publishSubscriptionUsage(session);
@@ -22799,11 +22899,19 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
       if (session.client === client && session.subscriptionUsage === binding) this.publishSubscriptionUsage(session);
       return;
     }
-    // Claude and Muse are not pulled from the popover. Claude's window
-    // arrives on the rate-limit event that rides a turn; Muse's adapter
-    // reads after a turn and on usage/changed. `observe()` is the only
-    // writer for both.
-    if (session.provider === "codex") {
+    // Muse is not pulled from the popover: its adapter reads after a turn and
+    // on usage/changed, and `observe()` is its only writer. Claude's main
+    // window rides the rate-limit event of each reply (merged, see the
+    // subscriptionUsage listener); opening the popup also reads every window,
+    // the per-model weekly limits included, from a short CLI process of its own.
+    // An empty or failed read keeps what the replies reported.
+    if (session.provider === "claude") {
+      if (!pulled || !client) return;
+      await binding.refresh(async () => {
+        const windows = await client.getSubscriptionUsage().catch(() => []);
+        return windows.length ? windows : binding.snapshot();
+      }, CLAUDE_USAGE_MIN_INTERVAL_MS);
+    } else if (session.provider === "codex") {
       // A file read, not an RPC — Codex's adapter does not forward the account
       // windows it receives, so the rollout is the only structured source.
       await binding.refresh(async () => readCodexSubscriptionWindows({
@@ -22927,7 +23035,9 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
   }
 
   /** Start a brand-new session, keeping the current one alive in the background. */
-  private async newFocusedSession(origin: MsgOrigin, requestedCwd?: string, onCreated?: (id: string) => void): Promise<void> {
+  private async newFocusedSession(
+    origin: MsgOrigin, requestedCwd?: string, onCreated?: (id: string) => void, spawn?: NewChatSpawn,
+  ): Promise<void> {
     // The answer to a CLI update belongs to the update, not to every
     // conversation opened afterwards. This lives in the two session
     // constructors rather than in `case "newSession"` because a remote's
@@ -22962,10 +23072,12 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
     if (named && !pathsEqual(named.cwd, this.selectedRepoCwd || "")) {
       this.selectedRepoCwd = named.cwd;
     }
-    const targetCwd = named?.cwd ?? this.historyCwdFor(origin);
+    const targetCwd = spawn?.cwd ?? named?.cwd ?? this.historyCwdFor(origin);
     const leavingId = this.focused.activeSessionId;
     this.parkFocused();
-    const unused = this.findUnusedEmptySession(targetCwd, "local", leavingId);
+    // A spawn names its agent and model; an empty chat on another agent is
+    // not that chat.
+    const unused = spawn ? undefined : this.findUnusedEmptySession(targetCwd, "local", leavingId);
     if (unused) onCreated?.(unused.id);
     if (unused?.session?.client) {
       this.focusSession(unused.session);
@@ -22979,15 +23091,16 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
     } else {
       this.focused = this.newLocalSession();
       this.setSessionCwd(this.focused, targetCwd, this.workspaceRoot());
-      this.focused.provider = this.defaultProviderForProject(targetCwd);
+      this.focused.provider = spawn?.provider ?? this.defaultProviderForProject(targetCwd);
       // The webview toolbar button clears its own DOM before posting newSession,
       // but the Command Palette command lands here directly — without this clear
       // the old transcript stayed onscreen under the fresh session. (The toolbar
       // path just clears twice, a no-op.)
       this.emit(this.focused, { type: "clearMessages" });
       const created = this.focused;
-      await this.startSession(undefined, created, "replace");
+      await this.startSession(undefined, created, "replace", undefined, spawn?.modelId ? { modelId: spawn.modelId } : {});
       if (created.activeSessionId) onCreated?.(created.activeSessionId);
+      if (spawn) await this.handSpawnDraft(created, spawn, "local");
     }
     await this.persistWorktreeBinding(this.focused);
     this.sweepEmptySessions(this.sessionCwd(this.focused));
@@ -23037,14 +23150,16 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
     };
   }
 
-  private async newRemoteSession(clientId: string, notifyCatalog = true, onCreated?: (id: string) => void): Promise<void> {
+  private async newRemoteSession(
+    clientId: string, notifyCatalog = true, onCreated?: (id: string) => void, spawn?: NewChatSpawn,
+  ): Promise<void> {
     this.clearSettledCliUpdates();
     const ownerTabToken = this.remoteClients.tabToken(clientId);
-    const cwd = this.remoteClients.cwd(clientId);
+    const cwd = spawn?.cwd ?? this.remoteClients.cwd(clientId);
     const leavingId = this.remoteClients.active(clientId)?.activeSessionId;
     this.parkRemoteSession(clientId);
     this.dropRemoteVoice(clientId);
-    const unused = this.findUnusedEmptySession(cwd, "remote", leavingId);
+    const unused = spawn ? undefined : this.findUnusedEmptySession(cwd, "remote", leavingId);
     if (unused) onCreated?.(unused.id);
     if (unused?.session?.client) {
       this.focusRemoteSession(clientId, unused.session, notifyCatalog);
@@ -23066,11 +23181,14 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
     }
     const session = new Session();
     this.setSessionCwd(session, cwd, this.workspaceRoot());
-    session.provider = this.defaultProviderForProject(cwd);
+    session.provider = spawn?.provider ?? this.defaultProviderForProject(cwd);
     this.remoteClients.setActive(clientId, session);
     this.emit(session, { type: "clearMessages" });
-    await this.startSession(undefined, session, "replace", undefined, { agyRemoteClientId: clientId });
+    await this.startSession(undefined, session, "replace", undefined, {
+      agyRemoteClientId: clientId, ...(spawn?.modelId ? { modelId: spawn.modelId } : {}),
+    });
     if (session.activeSessionId) onCreated?.(session.activeSessionId);
+    if (spawn) await this.handSpawnDraft(session, spawn, { clientId });
     await this.persistWorktreeBinding(session);
     this.sweepEmptySessions(this.sessionCwd(session));
     if (notifyCatalog) this.postRepoCatalog();
