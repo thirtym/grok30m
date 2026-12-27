@@ -1,9 +1,18 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import * as path from "node:path";
 import { describe, it, expect } from "vitest";
 
 const root = path.resolve(__dirname, "..");
+
+function visible(value: string): string {
+  const key = /^%([A-Za-z0-9._-]+)%$/.exec(value)?.[1];
+  if (!key) return value;
+  const nlsPath = path.join(root, "package.nls.json");
+  if (!existsSync(nlsPath)) return value;
+  const english = JSON.parse(readFileSync(nlsPath, "utf8")) as Record<string, string>;
+  return english[key] ?? value;
+}
 
 describe("Grok30m identity", () => {
   const sidebar = readFileSync(path.join(root, "src", "sidebar.ts"), "utf8");
@@ -44,14 +53,16 @@ describe("Grok30m identity", () => {
   });
 
   it("chrome says Grok30m so it cannot be mistaken for community Grok Build", () => {
-    expect(pkg.contributes.configuration.title).toBe("Grok30m");
+    expect(visible(pkg.contributes.configuration.title ?? "")).toBe("Grok30m");
     const containers = pkg.contributes.viewsContainers as Record<string, { title: string }[]>;
     for (const group of Object.values(containers)) {
-      for (const view of group) expect(view.title).toBe("Grok30m");
+      for (const view of group) expect(visible(view.title)).toBe("Grok30m");
     }
     for (const cmd of pkg.contributes.commands ?? []) {
-      if (typeof cmd.title !== "string" || !cmd.title.includes("Grok")) continue;
-      expect(cmd.title, cmd.command).toMatch(/Grok30m/);
+      if (typeof cmd.title !== "string") continue;
+      const title = visible(cmd.title);
+      if (!title.includes("Grok")) continue;
+      expect(title, cmd.command).toMatch(/Grok30m/);
     }
     const settings = readFileSync(path.join(root, "media", "settings.js"), "utf8");
     expect(settings).toContain('title: "Grok30m"');

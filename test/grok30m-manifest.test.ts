@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import { describe, it, expect } from "vitest";
 import { applyGrok30mManifest, grok30mCommandTitle, type Grok30mNls } from "../src/grok30m-manifest";
@@ -54,7 +54,17 @@ describe("applyGrok30mManifest", () => {
 
   it("is safe to re-apply to the current Grok30m package.json", () => {
     const pkg = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")) as Record<string, unknown>;
-    const next = applyGrok30mManifest(pkg, { version: "2.1.0" });
+    const nlsPath = path.join(root, "package.nls.json");
+    const zhPath = path.join(root, "package.nls.zh-cn.json");
+    const nls = existsSync(nlsPath)
+      ? {
+          english: JSON.parse(readFileSync(nlsPath, "utf8")) as Record<string, string>,
+          chinese: existsSync(zhPath)
+            ? JSON.parse(readFileSync(zhPath, "utf8")) as Record<string, string>
+            : undefined,
+        }
+      : undefined;
+    const next = applyGrok30mManifest(pkg, { version: "2.1.0", nls });
     const contributes = next.contributes as {
       configuration: { properties: Record<string, { default?: unknown }> };
       commands: { command: string }[];
