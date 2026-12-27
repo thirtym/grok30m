@@ -123,6 +123,54 @@ describe("Grok30m overlay", () => {
     expect(applyGrok30mFile("test/protocol.test.ts", later)).toBe(later);
   });
 
+  it("keeps one editor-tab callback when a merge leaves both signatures", () => {
+    const src = `export interface HostEditorWebview extends HostDisposable {
+  readonly webview: HostWebview;
+  readonly visible: boolean;
+  title?: string;
+  reveal(): void;
+  onDidChangeViewState?(listener: () => void): HostDisposable;
+  onDidDispose(listener: () => void): HostDisposable;
+  onDidChangeViewState?(listener: (active: boolean) => void): HostDisposable;
+  setTitle?(title: string): void;
+}
+`;
+    const stamped = applyGrok30mFile("src/host.ts", src);
+    expect(stamped.match(/onDidChangeViewState/g)).toHaveLength(1);
+    expect(stamped).toContain("listener: (active: boolean) => void");
+    expect(stamped).toContain("readonly visible: boolean");
+    expect(applyGrok30mFile("src/host.ts", stamped)).toBe(stamped);
+  });
+
+  it("passes a boolean from community's editor webview helper", () => {
+    const src = `    onDidChangeViewState(listener) {
+      return panel.onDidChangeViewState(listener);
+    },
+`;
+    const stamped = applyGrok30mFile("src/vscode-host.ts", src);
+    expect(stamped).toContain("listener(e.webviewPanel.active)");
+    expect(stamped).toContain("setTitle(title: string)");
+    expect(applyGrok30mFile("src/vscode-host.ts", stamped)).toBe(stamped);
+  });
+
+  it("stamps the community tags the sync still has to cross", () => {
+    for (const tag of ["v4.17.2", "v4.18.0", "v5.0.0", "v5.2.2"]) {
+      for (const rel of GROK30M_OVERLAY_PATHS) {
+        const src = show(tag, rel);
+        if (src === undefined) continue;
+        const once = applyGrok30mFile(rel, src);
+        expect(applyGrok30mFile(rel, once), `${tag} ${rel}`).toBe(once);
+      }
+      const sidebar = show(tag, "src/sidebar.ts");
+      if (sidebar === undefined) continue;
+      const stamped = applyGrok30mFile("src/sidebar.ts", sidebar);
+      expect(stamped, tag).toContain("thirtym/grok30m");
+      expect(stamped, tag).toContain('sessionsViewId = "grok.sessions"');
+      expect(stamped, tag).toContain('useSessionsSidebar() ? "" :');
+      if (tag !== "v4.17.2") expect(stamped, tag).toContain('l10n("Session history")');
+    }
+  });
+
   it("keeps community's mode payload and still posts it to the session tab", () => {
     const cases = [
       ["v4.13.0", "modes: sessionModes(session.provider)"],

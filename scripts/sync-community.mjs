@@ -46,7 +46,7 @@ function bumpPatchVersion(version) {
   return `${tuple[0]}.${tuple[1]}.${tuple[2] + 1}`;
 }
 
-function nextCommunityRelease(baseVersion, releases) {
+export function nextCommunityRelease(baseVersion, releases) {
   const base = parseVer(baseVersion);
   if (!base) return undefined;
   const newer = [];
@@ -93,19 +93,76 @@ function git(gitArgs, opts = {}) {
 }
 
 function gh(ghArgs) {
-  return execFileSync("gh", ghArgs, { cwd: root, encoding: "utf8" }).trim();
+  // A pipe is not a terminal, but a wrapped runner can still turn color on.
+  // Colored JSON is not JSON.
+  return execFileSync("gh", ghArgs, {
+    cwd: root,
+    encoding: "utf8",
+    maxBuffer: 8 * 1024 * 1024,
+    env: { ...process.env, NO_COLOR: "1", GH_FORCE_TTY: "0" },
+  }).trim();
 }
 
 function readJson(file) {
   return JSON.parse(readFileSync(path.join(root, file), "utf8"));
 }
 
+/**
+ * `gh api --paginate --slurp` returns one array per page. Some gh versions
+ * concatenate those pages into a single array of releases instead. Accept both.
+ */
+export function flattenReleasePages(pages) {
+  if (!Array.isArray(pages)) throw new Error("community releases: expected a list of pages");
+  if (pages.length === 0 || !Array.isArray(pages[0])) return pages;
+  const flat = [];
+  for (const page of pages) {
+    if (!Array.isArray(page)) throw new Error("community releases: a page was not a list");
+    flat.push(...page);
+  }
+  return flat;
+}
+
+/**
+ * `gh api --paginate --jq` prints one JSON value after another. Compact
+ * `tojson` output is one object per line. Pretty output is the same objects
+ * with newlines inside them. Both are a list of releases, not one JSON document.
+ */
+export function parseReleaseLines(raw) {
+  const text = String(raw).trim();
+  if (!text) return [];
+  let parsed;
+  try {
+    parsed = JSON.parse(`[${text.replace(/}\s*\{/g, "},{")}]`);
+  } catch {
+    throw new Error("community releases: response was not a list of releases");
+  }
+  if (!Array.isArray(parsed)) throw new Error("community releases: response was not a list of releases");
+  for (const release of parsed) {
+    if (!release || typeof release !== "object" || Array.isArray(release)) {
+      throw new Error("community releases: a line was not a release");
+    }
+  }
+  return parsed;
+}
+
 function communityReleases() {
+  // One page of 50 dropped every release older than that page, so a long gap
+  // made the job skip ahead and then die on a version it was not standing on.
+  // The full release objects (asset lists included) also exceed the default
+  // exec buffer, so the planner died before it could choose a tag. Ask only
+  // for the fields the choice uses.
   const raw = gh([
     "api",
-    `repos/${COMMUNITY_GITHUB_REPO}/releases?per_page=50`,
+    "--paginate",
+    "--jq",
+    ".[] | {tag_name,draft,prerelease,published_at} | tojson",
+    `repos/${COMMUNITY_GITHUB_REPO}/releases?per_page=100`,
   ]);
-  return JSON.parse(raw);
+  const releases = parseReleaseLines(raw);
+  if (!releases.some((release) => release.tag_name || release.name)) {
+    throw new Error("community releases: none had a tag");
+  }
+  return releases;
 }
 
 function plan(forcedTag) {
@@ -262,13 +319,21 @@ function applySync(decision) {
   console.log(`Merged ${decision.communityTag}; Grok30m → ${decision.grokVersion}.`);
 }
 
-if (!planOnly && !apply) {
-  console.error("Usage: node scripts/sync-community.mjs --plan|--apply [--tag vX.Y.Z]");
-  process.exit(1);
+function invokedDirectly() {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  return path.resolve(entry) === fileURLToPath(import.meta.url);
 }
-const decision = plan(tagArg);
-if (planOnly) {
-  process.stdout.write(`${JSON.stringify(decision, null, 2)}\n`);
-  process.exit(0);
+
+if (invokedDirectly()) {
+  if (!planOnly && !apply) {
+    console.error("Usage: node scripts/sync-community.mjs --plan|--apply [--tag vX.Y.Z]");
+    process.exit(1);
+  }
+  const decision = plan(tagArg);
+  if (planOnly) {
+    process.stdout.write(`${JSON.stringify(decision, null, 2)}\n`);
+    process.exit(0);
+  }
+  applySync(decision);
 }
-applySync(decision);

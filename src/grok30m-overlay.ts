@@ -16,10 +16,12 @@ export const GROK30M_OVERLAY_PATHS = [
   "media/webview-helpers.js",
   "src/desktop/webview-msg-validate.ts",
   "src/extension.ts",
+  "src/host.ts",
   "src/protocol.ts",
   "src/remote-policy.ts",
   "src/session.ts",
   "src/sidebar.ts",
+  "src/vscode-host.ts",
   "test/protocol.test.ts",
   "test/recent-strict.test.ts",
   "test/settings-surface.dom.test.ts",
@@ -60,6 +62,27 @@ function whenMissing(src: string, marker: string, from: string, to: string, labe
   return swap(src, from, to, label);
 }
 
+/** Insert `block` after the one line that equals `line`. A neighbor that community rewrites does not have to match. */
+function insertAfterLine(src: string, line: string, block: string, label: string): string {
+  return insertBesideLine(src, line, block, label, 1);
+}
+
+function insertBeforeLine(src: string, line: string, block: string, label: string): string {
+  return insertBesideLine(src, line, block, label, 0);
+}
+
+function insertBesideLine(src: string, line: string, block: string, label: string, offset: number): string {
+  const lines = src.split("\n");
+  const at: number[] = [];
+  for (let i = 0; i < lines.length; i++) if (lines[i] === line) at.push(i);
+  if (at.length !== 1) {
+    throw new Error(`Grok30m overlay anchor ${at.length === 0 ? "missing" : "not unique"} (${label})`);
+  }
+  const extra = block.replace(/\n$/, "").split("\n");
+  lines.splice(at[0] + offset, 0, ...extra);
+  return lines.join("\n");
+}
+
 function rename(src: string, from: string, to: string): string {
   if (!src.includes(from)) return src;
   return src.split(from).join(to);
@@ -79,6 +102,8 @@ export function applyGrok30mFile(relPath: string, source: string): string {
       return applyValidate(source);
     case "src/extension.ts":
       return applyExtension(source);
+    case "src/host.ts":
+      return applyHost(source);
     case "src/protocol.ts":
       return applyProtocol(source);
     case "src/remote-policy.ts":
@@ -87,6 +112,8 @@ export function applyGrok30mFile(relPath: string, source: string): string {
       return applySession(source);
     case "src/sidebar.ts":
       return applySidebar(source);
+    case "src/vscode-host.ts":
+      return applyVsCodeHost(source);
     case "test/protocol.test.ts":
       return applyProtocolTest(source);
     case "test/recent-strict.test.ts":
@@ -212,19 +239,76 @@ function applyWebviewHelpers(src: string): string {
 }
 
 function applyValidate(src: string): string {
-  return whenMissing(
+  if (src.includes('case "sessionsReady":')) return src;
+  // The case before listRepoSessions changes (a new search case landed in
+  // front of it). Key off the case we still have to precede.
+  return insertBeforeLine(
     src,
-    'case "sessionsReady":',
-    `      break;
-    case "listRepoSessions":`,
-    `      break;
-    case "sessionsReady":
+    '    case "listRepoSessions":',
+    `    case "sessionsReady":
       break;
     case "setHideAutoSessions":
       if (!isBoolean(raw.value)) return null;
-      break;
-    case "listRepoSessions":`,
+      break;`,
     "validate sessionsReady",
+  );
+}
+
+function applyHost(src: string): string {
+  const start = src.indexOf("export interface HostEditorWebview");
+  if (start < 0) throw new Error("Grok30m overlay anchor missing (host editor webview)");
+  const end = src.indexOf("\n}", start);
+  if (end < 0) throw new Error("Grok30m overlay anchor missing (host editor webview end)");
+  let block = src.slice(start, end);
+  const original = block;
+  // Community's signature takes no argument. Session tabs need the boolean.
+  // A merge of both leaves two methods with the same name, which does not compile.
+  block = block.replace(/\n  onDidChangeViewState\?\(listener: \(\) => void\): HostDisposable;/, "");
+  if (!block.includes("onDidChangeViewState?(listener: (active: boolean) => void)")) {
+    block += "\n  /** Fires when the user shows or leaves this editor tab. */\n  onDidChangeViewState?(listener: (active: boolean) => void): HostDisposable;";
+  }
+  if (!block.includes("setTitle?(title: string): void;")) {
+    block += "\n  setTitle?(title: string): void;";
+  }
+  if (block === original) return src;
+  return src.slice(0, start) + block + src.slice(end);
+}
+
+const EDITOR_TAB_VIEW_STATE = `    setTitle(title: string) {
+      panel.title = title;
+    },
+    onDidChangeViewState(listener) {
+      return panel.onDidChangeViewState((e) => listener(e.webviewPanel.active));
+    },`;
+
+function applyVsCodeHost(src: string): string {
+  if (src.includes("listener(e.webviewPanel.active)") && src.includes("setTitle(title: string)")) {
+    return src;
+  }
+  const community = `    onDidChangeViewState(listener) {
+      return panel.onDidChangeViewState(listener);
+    },`;
+  if (src.includes(community)) {
+    const count = src.split(community).length - 1;
+    if (count !== 1) {
+      throw new Error(`Grok30m overlay anchor ${count === 0 ? "missing" : "not unique"} (editor tab view state)`);
+    }
+    return src.replace(community, EDITOR_TAB_VIEW_STATE);
+  }
+  return swap(
+    src,
+    `        reveal() {
+          panel.reveal(vscode.ViewColumn.Active);
+        },
+        onDidDispose(listener) {`,
+    `        reveal() {
+          panel.reveal(vscode.ViewColumn.Active);
+        },
+        setTitle(title: string) {
+          panel.title = title;
+        },
+        onDidDispose(listener) {`,
+    "editor tab setTitle",
   );
 }
 
@@ -313,6 +397,38 @@ function applySession(src: string): string {
   return src;
 }
 
+function grokListFilterFrom(extraArgs: string): string {
+  return `    if (query) {
+      // Search needs names for everything, so read (cache-backed) the whole list once, then filter.
+      const all = this.readEntriesCachedMulti(index.map((e) => e.id), mtimeById, cwdById, overrides, grokHome, log${extraArgs})
+        .filter((e) => e.kind !== "subagent");
+      all.sort((a, b) => b.updatedAt - a.updatedAt);
+      const matched = all.filter(
+        (e) =>
+          e.displayName.toLowerCase().includes(query) ||
+          (e.worktreeLabel && e.worktreeLabel.toLowerCase().includes(query)),
+      );`;
+}
+
+function grokListFilterTo(extraArgs: string): string {
+  return `    const filterAuto = (entries: SessionListEntry[]) => {
+      if (!hideAuto) return entries;
+      return entries.filter((e) => e.id === activeId || !shouldHideAutoSession(e.displayName, undefined));
+    };
+    if (query || hideAuto) {
+      // Search and hide-auto need names, so read (cache-backed) the whole list once, then filter.
+      const all = this.readEntriesCachedMulti(index.map((e) => e.id), mtimeById, cwdById, overrides, grokHome, log${extraArgs})
+        .filter((e) => e.kind !== "subagent");
+      all.sort((a, b) => b.updatedAt - a.updatedAt);
+      const matched = filterAuto(query
+        ? all.filter(
+            (e) =>
+              e.displayName.toLowerCase().includes(query) ||
+              (e.worktreeLabel && e.worktreeLabel.toLowerCase().includes(query)),
+          )
+        : all);`;
+}
+
 function applySidebar(src: string): string {
   src = whenMissing(
     src,
@@ -326,19 +442,19 @@ import { peekCommunityLag } from "./release-peek";
 import {`,
     "sidebar imports",
   );
-  src = whenMissing(
-    src,
-    'sessionsViewId = "grok.sessions"',
-    `  private projectsRail?: HostWebviewView;
-  /** The session currently shown in the chat — one member of {@link pool}. */`,
-    `  private projectsRail?: HostWebviewView;
-  /** Dedicated Sessions sidebar (Grok30m). Absent until that view resolves. */
+  if (!src.includes('sessionsViewId = "grok.sessions"')) {
+    // Community inserts fields between the rail and the focused-session comment.
+    // Anchor on the rail declaration alone.
+    src = insertAfterLine(
+      src,
+      "  private projectsRail?: HostWebviewView;",
+      `  /** Dedicated Sessions sidebar (Grok30m). Absent until that view resolves. */
   private sessionsView?: HostWebviewView;
   public static readonly panelType = "grok.panel";
-  public static readonly sessionsViewId = "grok.sessions";
-  /** The session currently shown in the chat — one member of {@link pool}. */`,
-    "sidebar sessions fields",
-  );
+  public static readonly sessionsViewId = "grok.sessions";`,
+      "sidebar sessions fields",
+    );
+  }
   src = whenMissing(
     src,
     "private webviewFor(",
@@ -356,12 +472,22 @@ import {`,
     }`,
     "postMode",
   );
-  src = swap(
+  src = swapOneOf(
     src,
-    `      // Trusted session media: stream from disk when the webview can.
+    [
+      [
+        `      // Trusted session media: stream from disk when the webview can.
       const webview = this.view?.webview;`,
-    `      // Trusted session media: stream from disk when the webview can.
+        `      // Trusted session media: stream from disk when the webview can.
       const webview = this.webviewFor(session);`,
+      ],
+      [
+        `      // Trusted session media: stream from disk when the webview can.
+      const webview = this.view?.webview ?? this.editorChatFor(session)?.panel.webview;`,
+        `      // Trusted session media: stream from disk when the webview can.
+      const webview = this.webviewFor(session);`,
+      ],
+    ],
     "generated media webview",
   );
   src = whenMissing(
@@ -384,9 +510,11 @@ import {`,
       case "listRepoSessions":`,
     "sidebar sessionsReady",
   );
-  src = swap(
+  src = swapOneOf(
     src,
-    `    const dots: Record<string, Dot> = {};
+    [
+      [
+        `    const dots: Record<string, Dot> = {};
     for (const entry of entries) dots[entry.id] = this.dotForId(entry.id);
     const nextOffset = query
       ? offset + entries.length
@@ -404,7 +532,7 @@ import {`,
       ...(!query && combinedPage ? { providerCursor: combinedPage.providerCursor } : {}),
       query,
     };`,
-    `    const dots: Record<string, Dot> = {};
+        `    const dots: Record<string, Dot> = {};
     for (const entry of entries) dots[entry.id] = this.dotForId(entry.id);
     const nextOffset = query
       ? offset + entries.length
@@ -429,6 +557,53 @@ import {`,
       query,
       hideAutoSessions: hideAuto,
     };`,
+      ],
+      [
+        `    const dots: Record<string, Dot> = {};
+    for (const entry of entries) dots[entry.id] = this.dotForId(entry.id, overrides);
+    const nextOffset = query
+      ? offset + entries.length
+      : Math.max(offset + entries.length, combinedPage?.providerCursor.grokOffset ?? 0);
+    const total = query ? (merged?.length ?? 0) : (grok?.total ?? 0) + adapter.length;
+    return {
+      type: "sessions",
+      entries,
+      activeId,
+      dots,
+      offset,
+      total,
+      hasMore: query ? nextOffset < total : combinedPage?.hasMore ?? false,
+      nextOffset,
+      ...(!query && combinedPage ? { providerCursor: combinedPage.providerCursor } : {}),
+      query,
+    };`,
+        `    const dots: Record<string, Dot> = {};
+    for (const entry of entries) dots[entry.id] = this.dotForId(entry.id, overrides);
+    const nextOffset = query
+      ? offset + entries.length
+      : Math.max(offset + entries.length, combinedPage?.providerCursor.grokOffset ?? 0);
+    const total = query ? (merged?.length ?? 0) : (grok?.total ?? 0) + adapter.length;
+    const hideAuto = this.hideAutoSessions();
+    const visible = hideAuto
+      ? entries.filter((e) => e.id === activeId || !shouldHideAutoSession(e.displayName, undefined))
+      : entries;
+    const visibleDots: Record<string, Dot> = {};
+    for (const entry of visible) visibleDots[entry.id] = this.dotForId(entry.id, overrides);
+    return {
+      type: "sessions",
+      entries: visible,
+      activeId,
+      dots: visibleDots,
+      offset,
+      total: hideAuto ? visible.length : total,
+      hasMore: query ? nextOffset < total : combinedPage?.hasMore ?? false,
+      nextOffset,
+      ...(!query && combinedPage ? { providerCursor: combinedPage.providerCursor } : {}),
+      query,
+      hideAutoSessions: hideAuto,
+    };`,
+      ],
+    ],
     "combined sessions hide-auto",
   );
   src = swap(
@@ -440,34 +615,12 @@ import {`,
     // Stale per-tab / selected cwds must not scan a closed project's catalog.`,
     "grok list hideAuto",
   );
-  src = swap(
+  src = swapOneOf(
     src,
-    `    if (query) {
-      // Search needs names for everything, so read (cache-backed) the whole list once, then filter.
-      const all = this.readEntriesCachedMulti(index.map((e) => e.id), mtimeById, cwdById, overrides, grokHome, log)
-        .filter((e) => e.kind !== "subagent");
-      all.sort((a, b) => b.updatedAt - a.updatedAt);
-      const matched = all.filter(
-        (e) =>
-          e.displayName.toLowerCase().includes(query) ||
-          (e.worktreeLabel && e.worktreeLabel.toLowerCase().includes(query)),
-      );`,
-    `    const filterAuto = (entries: SessionListEntry[]) => {
-      if (!hideAuto) return entries;
-      return entries.filter((e) => e.id === activeId || !shouldHideAutoSession(e.displayName, undefined));
-    };
-    if (query || hideAuto) {
-      // Search and hide-auto need names, so read (cache-backed) the whole list once, then filter.
-      const all = this.readEntriesCachedMulti(index.map((e) => e.id), mtimeById, cwdById, overrides, grokHome, log)
-        .filter((e) => e.kind !== "subagent");
-      all.sort((a, b) => b.updatedAt - a.updatedAt);
-      const matched = filterAuto(query
-        ? all.filter(
-            (e) =>
-              e.displayName.toLowerCase().includes(query) ||
-              (e.worktreeLabel && e.worktreeLabel.toLowerCase().includes(query)),
-          )
-        : all);`,
+    [
+      [grokListFilterFrom(""), grokListFilterTo("")],
+      [grokListFilterFrom(", agentHostCatalog"), grokListFilterTo(", agentHostCatalog")],
+    ],
     "grok list filter",
   );
   src = swap(
@@ -542,23 +695,25 @@ import {`,
   }`,
     "postLocal",
   );
-  src = swap(
+  src = swapOneOf(
     src,
-    `    if (session === this.focused) {
+    ["message", "sidebarMessage"].map((payload) => [
+      `    if (session === this.focused) {
       this.postTap?.("local", message);
       const webview = this.view?.webview;
-      if (webview) webview.postMessage(this.localizeHistoryMessage(message, webview));
+      if (webview) webview.postMessage(this.localizeHistoryMessage(${payload}, webview));
       // Active-session identity for the projects rail (highlight + pin home).
       this.mirrorToProjectsRail(message);
     }`,
-    `    if (session === this.focused) {
+      `    if (session === this.focused) {
       this.postTap?.("local", message);
       const webview = this.webviewFor(session);
-      if (webview) webview.postMessage(this.localizeHistoryMessage(message, webview));
+      if (webview) webview.postMessage(this.localizeHistoryMessage(${payload}, webview));
       // Active-session identity for the projects rail (highlight + pin home).
       this.mirrorToProjectsRail(message);
       this.postToSessions(message);
     }`,
+    ] as const),
     "emit",
   );
   src = swap(
@@ -611,16 +766,30 @@ import {`,
     // Both surfaces need it, and the desk has the same gap the browser does —`,
     "focusSession webview",
   );
-  src = swap(
+  src = swapOneOf(
     src,
-    `    const message: HostMsg = { type: "sessionDot", id, dot: this.dotForId(id) };
+    [
+      [
+        `    const message: HostMsg = { type: "sessionDot", id, dot: this.dotForId(id) };
     this.view?.webview.postMessage(message);
     this.mirrorToProjectsRail(message);`,
-    `    const message: HostMsg = { type: "sessionDot", id, dot: this.dotForId(id) };
+        `    const message: HostMsg = { type: "sessionDot", id, dot: this.dotForId(id) };
     const chat = this.webviewFor(this.focused);
     if (chat) chat.postMessage(message);
     else if (!this.usesPanelTabs()) this.view?.webview.postMessage(message);
     this.mirrorToProjectsRail(message);`,
+      ],
+      [
+        `    this.view?.webview.postMessage(editorOwnsSound ? quiet : message);
+    this.mirrorToProjectsRail(message);`,
+        `    const dotMessage = editorOwnsSound ? quiet : message;
+    const chat = this.webviewFor(this.focused);
+    if (chat) chat.postMessage(dotMessage);
+    else if (!this.usesPanelTabs()) this.view?.webview.postMessage(dotMessage);
+    this.mirrorToProjectsRail(message);
+    this.postToSessions(message);`,
+      ],
+    ],
     "pushDot",
   );
   src = swap(
@@ -654,42 +823,55 @@ import {`,
     "<span class=\"wordmark\"><b>Grok</b> <span class=\"dim\">Build</span></span>",
     "<span class=\"wordmark\"><b>Grok</b><span class=\"dim\">30m</span></span>",
   );
-  src = whenMissing(
-    src,
-    'useSessionsSidebar() ? "" :',
-    '<button id="history-btn" class="icon-btn" title="Session history"></button>',
-    '${this.useSessionsSidebar() ? "" : `<button id="history-btn" class="icon-btn" title="Session history"></button>`}',
-    "history button",
-  );
-  src = swapOneOf(
-    src,
-    [
-      [
-        '<h2>${isCloudEnvironment() ? "AFK Pilot (Cloud)" : "Grok Build (Community)"}</h2>',
-        '<h2>${isCloudEnvironment() ? "AFK Pilot (Cloud)" : "Grok30m"}</h2>',
-      ],
-      [
-        '<h2>${isCloudEnvironment() ? "AFK Pilot Cloud" : "AFK Pilot"}</h2>',
-        '<h2>${isCloudEnvironment() ? "AFK Pilot Cloud" : "Grok30m"}</h2>',
-      ],
-    ],
-    "welcome title",
-  );
-  src = swapOneOf(
-    src,
-    [
-      [
-        '<p class="welcome-byline muted">by Paweł Huryn (<a href="https://www.productcompass.pm/" class="muted-link">The Product Compass</a>)</p>',
-        '<p class="welcome-byline muted">30m fork of Grok Build (Community) — <a href="https://github.com/thirtym/grok30m" class="muted-link">thirtym/grok30m</a></p>',
-      ],
-      [
-        '`<p class="welcome-byline muted">previously Grok Build (Community)</p>`',
-        '`<p class="welcome-byline muted">30m fork of Grok Build (Community) — <a href="https://github.com/thirtym/grok30m" class="muted-link">thirtym/grok30m</a></p>`',
-      ],
-    ],
-    "welcome byline",
-  );
+  src = applyHistoryButton(src);
+  src = applyWelcome(src);
   return src;
+}
+
+const WELCOME_TITLE_SOURCE = '<h2>\\$\\{isCloudEnvironment\\(\\) \\? "([^"]*)" : "([^"]*)"\\}</h2>';
+const WELCOME_BYLINE = '${isCloudEnvironment() ? "" : `<p class="welcome-byline muted">30m fork of Grok Build (Community) — <a href="https://github.com/thirtym/grok30m" class="muted-link">thirtym/grok30m</a></p>`}';
+
+function applyHistoryButton(src: string): string {
+  if (src.includes('useSessionsSidebar() ? "" :')) return src;
+  const lines = src.split("\n");
+  const at = lines.flatMap((line, index) => line.includes('id="history-btn"') ? [index] : []);
+  if (at.length !== 1) {
+    throw new Error(`Grok30m overlay anchor ${at.length === 0 ? "missing" : "not unique"} (history button)`);
+  }
+  const indent = lines[at[0]].match(/^[ \t]*/)?.[0] ?? "";
+  lines[at[0]] = `${indent}\${this.useSessionsSidebar() ? "" : \`${lines[at[0]].trim()}\`}`;
+  return lines.join("\n");
+}
+
+function welcomeTitlePattern(): RegExp {
+  return new RegExp(WELCOME_TITLE_SOURCE, "g");
+}
+
+/** Community renames the product and drops the byline. Keep their cloud name, and put ours back whichever wording they used. */
+function applyWelcome(src: string): string {
+  const titles = [...src.matchAll(welcomeTitlePattern())];
+  if (titles.length > 1) throw new Error("Grok30m overlay anchor not unique (welcome title)");
+  if (titles.length === 1 && titles[0][2] !== "Grok30m") {
+    const cloud = titles[0][1];
+    src = src.replace(welcomeTitlePattern(), () => `<h2>\${isCloudEnvironment() ? "${cloud}" : "Grok30m"}</h2>`);
+  } else if (titles.length === 0 && !src.includes(': "Grok30m"}</h2>')) {
+    throw new Error("Grok30m overlay anchor missing (welcome title)");
+  }
+  if (src.includes(WELCOME_BYLINE)) return src;
+  const lines = src.split("\n");
+  const bylines = lines.filter((line) => line.includes("welcome-byline"));
+  if (bylines.length > 1) throw new Error("Grok30m overlay anchor not unique (welcome byline)");
+  if (bylines.length === 1) {
+    const at = lines.findIndex((line) => line.includes("welcome-byline"));
+    const indent = lines[at].match(/^[ \t]*/)?.[0] ?? "";
+    lines[at] = indent + WELCOME_BYLINE;
+    return lines.join("\n");
+  }
+  const h2 = lines.findIndex((line) => line.includes(': "Grok30m"}</h2>'));
+  if (h2 < 0) throw new Error("Grok30m overlay anchor missing (welcome byline)");
+  const indent = lines[h2].match(/^[ \t]*/)?.[0] ?? "";
+  lines.splice(h2 + 1, 0, indent + WELCOME_BYLINE);
+  return lines.join("\n");
 }
 
 function applySettingsLag(src: string): string {
@@ -885,17 +1067,15 @@ function applySettingsTest(src: string): string {
 }
 
 function applyHarness(src: string): string {
-  src = whenMissing(
-    src,
-    "sessionsSidebar?: boolean",
-    `  vscode?: boolean;
-  postMessage?:`,
-    `  vscode?: boolean;
-  /** Grok30m Sessions sidebar: chat HTML has no #history-btn. */
-  sessionsSidebar?: boolean;
-  postMessage?:`,
-    "harness option",
-  );
+  if (!src.includes("sessionsSidebar?: boolean")) {
+    src = insertAfterLine(
+      src,
+      "  vscode?: boolean;",
+      `  /** Grok30m Sessions sidebar: chat HTML has no #history-btn. */
+  sessionsSidebar?: boolean;`,
+      "harness option",
+    );
+  }
   src = whenMissing(
     src,
     'opts.sessionsSidebar) doc.getElementById("history-btn")',
