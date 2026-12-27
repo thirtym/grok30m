@@ -225,10 +225,24 @@ function keepOurWorkflows() {
   git(["checkout", "HEAD", "--", ".github/workflows"]);
 }
 
+function readNls(file) {
+  const abs = path.join(root, file);
+  if (!existsSync(abs)) return undefined;
+  return JSON.parse(readFileSync(abs, "utf8"));
+}
+
 function writeManifest(version, applyGrok30mManifest) {
   const pkg = readJson("package.json");
-  const next = applyGrok30mManifest(pkg, { version });
+  const english = readNls("package.nls.json");
+  const chinese = readNls("package.nls.zh-cn.json");
+  const nls = english
+    ? { english, chinese: chinese ?? { ...english } }
+    : undefined;
+  const next = applyGrok30mManifest(pkg, { version, nls });
   writeFileSync(path.join(root, "package.json"), `${JSON.stringify(next, null, 2)}\n`);
+  if (!nls) return;
+  writeFileSync(path.join(root, "package.nls.json"), `${JSON.stringify(nls.english, null, 2)}\n`);
+  writeFileSync(path.join(root, "package.nls.zh-cn.json"), `${JSON.stringify(nls.chinese, null, 2)}\n`);
 }
 
 function bumpSources(communityVersion, grokVersion, mods) {
@@ -289,7 +303,13 @@ function applySync(decision) {
     git(["merge", "--no-commit", "--no-edit", decision.communityTag]);
   } catch {
     const files = conflictedFiles();
-    const auto = new Set(["package.json", "package-lock.json", ...overlayPaths]);
+    const auto = new Set([
+      "package.json",
+      "package-lock.json",
+      "package.nls.json",
+      "package.nls.zh-cn.json",
+      ...overlayPaths,
+    ]);
     const leftover = files.filter((f) => !auto.has(f) && !isWorkflow(f));
     if (leftover.length) {
       try { git(["merge", "--abort"]); } catch { /* still merging */ }
