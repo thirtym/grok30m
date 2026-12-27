@@ -33,7 +33,7 @@ State the rule, name the function / constant / config-key an agent would grep fo
 
 **Muse reopening and prompt admission.** `MuseSession.resumeSession` retries writer-lease conflicts on the same connection and surfaces an ACP busy error if contention persists. `prompt` sends `turn/start` with `ifBusy: "queue"`: a prompt Muse queues behind its own turn (a workflow's result delivery) is admitted and awaited, and Stop reclaims it with `turn/unqueue`. Retry parameters and lease semantics: [research/muse-adapter.md](research/muse-adapter.md).
 
-Grok session context-window choices use `AcpClient.contextWindowSelection` and the identity-checked `setContextWindow` control. A size is chosen in the context popup's dropdown or with host-routed `/context-window <size>`; both track the last size `session/info` confirmed, except that while a change is in flight the dropdown shows the size just requested. A model change only changes the model. See [native context-window selection](research/context-window-selection.md).
+Grok session context-window choices use `AcpClient.contextWindowSelection` and the identity-checked `setContextWindow` control. A size is chosen in the context popup's dropdown or with host-routed `/context-window <size>`; both track the last size `session/info` confirmed, except that while a change is in flight the dropdown shows the size just requested. A model change only changes the model and requests no window size; if the new model's window differs, the compaction limit's launch percentage maps to a different token count. See [native context-window selection](research/context-window-selection.md).
 
 Thinking traces have a bottom **Show Less** button that collapses and focuses the header without following new output. `GrokHookCalls` maps Stop, StopFailure and SubagentStop notifications onto tool rows, including running state and failure diagnostics; child hooks stay in their child stream. See [thinking and hook display](research/thinking-and-hook-display.md).
 
@@ -51,6 +51,7 @@ is read when you are deciding something, not on every turn — and this file was
 | What each subsystem does and why | [architecture.md § Subsystem notes](docs/architecture.md#subsystem-notes) |
 | Which file holds what | [architecture.md § Module map](docs/architecture.md#module-map) |
 | Which ACP methods are wired, and how | [architecture.md § ACP surfaces implemented](docs/architecture.md#acp-surfaces-implemented) |
+| Host setting, per-run overrides and effective compaction threshold | [architecture.md § Automatic compaction ceiling](docs/architecture.md#automatic-compaction-ceiling) |
 | Session pool / Agent Dashboard | [architecture.md § Subsystem notes](docs/architecture.md#subsystem-notes) |
 | History windowing and pagination | [architecture.md § Subsystem notes](docs/architecture.md#subsystem-notes) |
 | Dictation backends, routing, credentials and streaming contract | [research/openai-voice.md](research/openai-voice.md) |

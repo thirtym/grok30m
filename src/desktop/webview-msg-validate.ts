@@ -1,4 +1,5 @@
 import { isModeId } from "../mode-prefs";
+import { isAutoCompactPreset } from "../auto-compact";
 import { isPastedText, isPasteTextId } from "../chips";
 
 /**
@@ -263,6 +264,9 @@ export function parseWebviewMsg(raw: unknown): WebviewMsg | null {
         if (!isBoolean(raw.value)) return null;
       } else return null;
       return { type, key: raw.key, value: raw.value } as WebviewMsg;
+    case "setAutoCompact":
+      if (raw.key === "enabled" ? !isBoolean(raw.value) : raw.key !== "tokens" || !isAutoCompactPreset(raw.value)) return null;
+      break;
     case "setShowThinking":
     case "setExperimentalDeepSeek":
     case "setExperimentalAntigravity":

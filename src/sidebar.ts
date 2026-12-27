@@ -1,4 +1,5 @@
 import { decideDefaultModeCohort } from "./default-mode-cohort";
+import { autoCompactNotice, DEFAULT_AUTO_COMPACT_AT, isAutoCompactPreset, type AutoCompactSettings, type ReportedAutoCompaction } from "./auto-compact";
 import { workspaceGrokHome } from "./workspace-grok-home";
 import { parseContextWindowSize, type ContextWindowSelection } from "./context-selection";
 import { remoteHandoffUrl, remoteHandoffQr, type HandoffSession } from "./remote-handoff";
@@ -424,9 +425,6 @@ import {
   sessionCatalogDirs,
   sessionDirFor,
 } from "./sessions";
-import { shouldHideAutoSession } from "./session-tags";
-import { COMMUNITY_BASE_VERSION, COMMUNITY_RELEASES_PAGE } from "./community-sync";
-import { peekCommunityLag } from "./release-peek";
 import {
   base64DecodedByteLength,
   isTrustedCodexGeneratedImagePath,
@@ -834,10 +832,6 @@ export class GrokSidebar {
   private view?: HostWebviewView;
   /** Second local consumer of catalog-shaped host messages. Absent until resolved. */
   private projectsRail?: HostWebviewView;
-  /** Dedicated Sessions sidebar (Grok30m). Absent until that view resolves. */
-  private sessionsView?: HostWebviewView;
-  public static readonly panelType = "grok.panel";
-  public static readonly sessionsViewId = "grok.sessions";
   /** The session currently shown in the chat — one member of {@link pool}. */
   private focused = this.newLocalSession();
   /**
@@ -1041,7 +1035,7 @@ export class GrokSidebar {
   // remote turn. `grok.remote.keepAwake` is the opt-out. See src/keep-awake.ts.
   private readonly keepAwake = new KeepAwake((l) => this.host.appendLine(l), process.platform, process.pid, os.release());
   private static readonly DEVICE_GLOBAL_REMOTE_TYPES = new Set<HostMsg["type"]>([
-    "cloudHostUpdateState", "showThinking", "appPurpose", "fontScale", "grokUpdateStatus", "cliUpdating",
+    "cloudHostUpdateState", "showThinking", "appPurpose", "autoCompactSettings", "fontScale", "grokUpdateStatus", "cliUpdating",
     "onboarding", "providerState", "mcpServers", "mcpConnectors", "expandCommandOutputs", "steerByDefault", "soundNotifications",
     "mcpConnectorAuthorization",
     // Device-global, not session-scoped: a phone reading conversation B asked
@@ -1132,6 +1126,7 @@ export class GrokSidebar {
     "setExpandCommandOutputs",
     "setSteerByDefault",
     "setPromptNav",
+    "setAutoCompact",
     "setMuseSetting",
     "setPinLiveWorkflows",
     "setExpandDiffCard",
@@ -1961,6 +1956,13 @@ export class GrokSidebar {
   private allAdapterCatalogs(): Iterable<readonly SessionListEntry[]> {
     return INTERNAL_PROVIDERS.filter(usesAdapterHistory)
       .flatMap(provider => [...(this.adapterHistory(provider)?.cache?.values() ?? [])]);
+  }
+
+  private autoCompactSettings(): AutoCompactSettings {
+    const cfg = this.host.getConfiguration("grok");
+    const tokens = cfg.get("autoCompactAt", DEFAULT_AUTO_COMPACT_AT);
+    return { enabled: cfg.get<boolean>("autoCompactEnabled", false) === true,
+      tokens: isAutoCompactPreset(tokens) ? tokens : DEFAULT_AUTO_COMPACT_AT };
   }
 
   private museSettings(): MuseSettings {
@@ -3518,6 +3520,11 @@ export class GrokSidebar {
           value: this.host.getConfiguration("grok").get<boolean>("promptNav", true),
         });
       }
+      if (e.affectsConfiguration("grok.autoCompactEnabled") || e.affectsConfiguration("grok.autoCompactAt")) {
+        const message: HostMsg = { type: "autoCompactSettings", value: this.autoCompactSettings() };
+        this.post(message);
+        void this.settingsEditor?.webview.postMessage(message);
+      }
       if (e.affectsConfiguration("grok.pinLiveWorkflows")) {
         this.post({
           type: "pinLiveWorkflows",
@@ -3639,218 +3646,6 @@ export class GrokSidebar {
   /** Drop the rail handle when the view is disposed (or re-created). */
   disposeProjectsRailView(): void {
     this.projectsRail = undefined;
-  }
-
-  attachSessionsView(view: HostWebviewView): void {
-    this.sessionsView = view;
-    view.webview.options = {
-      enableScripts: true,
-      localResourceRoots: [
-        Uri.joinPath(this.context.extensionUri, "media"),
-        Uri.joinPath(this.context.extensionUri, "resources"),
-      ],
-    };
-    view.webview.html = this.getSessionsHtml(view.webview);
-    view.webview.onDidReceiveMessage((raw) => {
-      void this.onSessionsMessage(raw as WebviewMsg);
-    });
-    this.postSessionsList();
-  }
-
-  private grokConfig(): { get<T>(key: string, defaultValue: T): T } | undefined {
-    const get = this.host?.getConfiguration;
-    if (typeof get !== "function") return undefined;
-    const cfg = get.call(this.host, "grok") as { get?: unknown } | undefined;
-    if (!cfg || typeof cfg.get !== "function") return undefined;
-    return cfg as { get<T>(key: string, defaultValue: T): T };
-  }
-
-  private usesPanelTabs(): boolean {
-    return this.grokConfig()?.get<"panel" | "sidebar">("preferredLocation", "panel") === "panel";
-  }
-
-  useSessionsSidebar(): boolean {
-    return this.grokConfig()?.get<boolean>("sessionsSidebar", true) ?? true;
-  }
-
-  hideAutoSessions(): boolean {
-    return this.grokConfig()?.get<boolean>("hideAutoSessions", true) ?? false;
-  }
-
-  private webviewFor(session: Session): HostWebview | undefined {
-    if (this.usesPanelTabs()) {
-      return session.panel?.webview
-        ?? (session === this.focused ? this.view?.webview : undefined);
-    }
-    return session === this.focused ? this.view?.webview : undefined;
-  }
-
-  async openPreferred(): Promise<void> {
-    if (this.usesPanelTabs()) this.ensurePanelForSession(this.focused);
-    else await this.host.revealChatView();
-    if (this.useSessionsSidebar()) {
-      try {
-        await this.host.revealChatView();
-      } catch { /* Sessions lives in its own activity-bar view */ }
-    }
-  }
-
-  openPanel(): void {
-    this.ensurePanelForSession(this.focused);
-  }
-
-  async openSidebar(): Promise<void> {
-    await this.host.revealChatView();
-  }
-
-  private postToSessions(message: HostMsg): void {
-    if (message.type !== "sessions" && message.type !== "sessionDot") return;
-    void this.sessionsView?.webview.postMessage(message);
-  }
-
-  private async onSessionsMessage(msg: WebviewMsg): Promise<void> {
-    switch (msg.type) {
-      case "sessionsReady":
-        this.postSessionsList();
-        break;
-      case "listSessions":
-        this.postSessionsList({
-          offset: msg.offset,
-          limit: msg.limit,
-          query: msg.query,
-          providerCursor: msg.providerCursor,
-        });
-        break;
-      case "setHideAutoSessions":
-        void this.host.getConfiguration("grok").update("hideAutoSessions", !!msg.value);
-        this.postSessionsList();
-        break;
-      case "resumeSession":
-        await this.openSession(msg.id);
-        this.revealChat();
-        break;
-      case "renameSession":
-        this.renameSession(msg.id, msg.name, "local");
-        break;
-      case "deleteSession":
-        await this.deleteSession(msg.id, msg.name, "local");
-        break;
-      case "clearAllSessions":
-        await this.clearAllSessions(this.historyCwdFor("local"), "local");
-        break;
-      case "newSession":
-        await this.newFocusedSession("local");
-        this.revealChat();
-        break;
-    }
-  }
-
-  private revealChat(): void {
-    if (this.usesPanelTabs()) this.ensurePanelForSession(this.focused);
-    else void this.host?.revealChatView?.();
-  }
-
-  private panelTitleFor(session: Session): string {
-    const name = this.sessionDisplayName(session).trim();
-    return name || "Grok30m";
-  }
-
-  private updatePanelTitle(session: Session): void {
-    session.panel?.setTitle?.(this.panelTitleFor(session));
-  }
-
-  private ensurePanelForSession(session: Session, title?: string): void {
-    if (!this.usesPanelTabs() || typeof this.host.openEditorWebview !== "function") return;
-    if (!this.context?.extensionUri) return;
-    if (session.panel) {
-      session.panel.reveal();
-      this.updatePanelTitle(session);
-      return;
-    }
-    const panel = this.host.openEditorWebview({
-      viewType: GrokSidebar.panelType,
-      title: title ?? this.panelTitleFor(session),
-      localResourceRoots: this.chatLocalResourceRoots(),
-    });
-    if (!panel) return;
-    this.bindChatPanel(panel, session);
-  }
-
-  private claimPanelSession(session: Session): void {
-    if (this.focused === session) return;
-    // The tab the user is in, not a replay. focusSession() clears the webview
-    // and would wipe the composer they are about to paste into.
-    this.focused = session;
-    this.touch(session);
-    this.markRead(session);
-    this.updatePanelTitle(session);
-  }
-
-  private bindChatPanel(panel: HostEditorWebview, session: Session): void {
-    session.panel = panel;
-    // Subscribe before assigning html: a restored or cached editor webview can
-    // run scripts in the same turn, and a lost `ready` leaves Starting forever.
-    panel.onDidChangeViewState?.((active) => {
-      if (active) this.claimPanelSession(session);
-    });
-    panel.webview.onDidReceiveMessage((raw) => {
-      const m = raw as WebviewMsg;
-      // Blur of the tab being left must not steal focus back. Every other
-      // message is from the tab the user is acting in — including paste and send.
-      if (!(m.type === "composerFocus" && m.focused === false)) {
-        this.claimPanelSession(session);
-      }
-      if (m.type === "ready" && session.client) {
-        this.rehydrateWebviewFromFocused();
-        return;
-      }
-      void this.onMessage(m, "local").catch((e) => {
-        const text = (e as Error)?.message ?? String(e);
-        this.host.appendLine(`[webview] ${m.type} failed: ${text}`);
-        void this.host.showErrorMessage(`Grok: ${m.type} failed — ${text}`);
-      });
-    });
-    panel.webview.html = this.getHtml(panel.webview);
-    panel.onDidDispose(() => {
-      if (session.panel === panel) session.panel = undefined;
-    });
-  }
-
-  private getSessionsHtml(webview: HostWebview): string {
-    const nonce = getNonce();
-    const mediaUri = (file: string) =>
-      webview.asWebviewUri(Uri.joinPath(this.context.extensionUri, "media", file));
-    return `<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8" />
-<meta http-equiv="Content-Security-Policy"
-      content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';" />
-<style>html, body { background: var(--vscode-sideBar-background); }</style>
-<link rel="stylesheet" href="${mediaUri("sessions.css")}" />
-</head>
-<body>
-  <div class="sessions-root">
-    <div class="sessions-header">
-      <span class="sessions-title">Sessions</span>
-      <button id="sessions-new-btn" class="sessions-new-btn" title="New session"></button>
-    </div>
-    <div class="sessions-search-wrap">
-      <input id="sessions-search" class="sessions-search" type="text" placeholder="Search sessions…" />
-    </div>
-    <label class="sessions-filter-auto" title="Hide automated sessions">
-      <input id="sessions-hide-auto" type="checkbox" checked />
-      <span>Hide automated</span>
-    </label>
-    <div id="sessions-list" class="sessions-list"></div>
-    <div id="sessions-footer" class="sessions-footer" hidden>
-      <button id="sessions-clear-btn" class="sessions-clear-all" title="Delete all sessions in this workspace's history"></button>
-    </div>
-  </div>
-  <script nonce="${nonce}" src="${mediaUri("webview-helpers.js")}"></script>
-  <script nonce="${nonce}" src="${mediaUri("sessions.js")}"></script>
-</body>
-</html>`;
   }
 
   private chatLocalResourceRoots(): Uri[] {
@@ -4326,10 +4121,7 @@ See design doc for the full state machine diagram.`;
 
   private postMode(session: Session = this.focused): void {
     const message = sessionModeMessage(session, this.displayMode(session));
-    if (session === this.focused) {
-      const webview = this.webviewFor(session);
-      if (webview) webview.postMessage(message);
-    }
+    if (session === this.focused) this.view?.webview.postMessage(message);
     this.sendRemoteSession(session, message);
   }
 
@@ -9928,7 +9720,7 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
       }
       const mime = m.mimeType || guessMediaMime(m.path);
       // Trusted session media: stream from disk when the webview can.
-      const webview = this.webviewFor(session);
+      const webview = this.view?.webview;
       if (webview) {
         const src = webview.asWebviewUri(Uri.file(m.path));
         // Copy image needs PIXELS, and a webview cannot read them back out of an
@@ -12061,6 +11853,18 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
     if (this.mcpConnectorKeysReady) await this.mcpConnectorKeysReady;
     if (gen !== session.gen) return undefined;
     const env = session.provider === "grok" ? this.buildEnv(cwd) : { ...process.env, ...(deepseekCredential?.key ? { DEEPSEEK_API_KEY: deepseekCredential.key } : {}) };
+    const defaultModel = opts.modelId ?? this.providerDefaultForProject(cwd, session.provider) ?? "";
+    const compaction = this.autoCompactSettings();
+    const compactAt = compaction.enabled ? compaction.tokens : undefined;
+    let modelWindow: number | undefined;
+    let modelId: string | undefined;
+    if (compactAt !== undefined && (session.provider === "grok" || session.provider === "muse")) {
+      const catalog = this.state.get<ProviderModelCache>(PROVIDER_MODEL_CACHE_KEY, {})[session.provider];
+      const resumedWindow = resumeId && session.provider === "grok"
+        ? readContextUsage({ fs: defaultFs, grokHome: resolveGrokHome(env), cwd, id: resumeId })?.window : undefined;
+      modelId = defaultModel || catalog?.currentModelId;
+      modelWindow = resumedWindow ?? catalog?.models.find(model => model.modelId === modelId)?.totalContextTokens;
+    }
     const effortStr = this.defaultEffortForProvider(session.provider);
     const effort = effortStr ? (effortStr as EffortLevel) : undefined;
     // Transient spawn/init after an update can throw once; retry the plain
@@ -12083,6 +11887,9 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
       cliPath,
       cwd,
       env: relay ? agyGatewayEnv(env) : env,
+      compactAt,
+      modelId,
+      modelWindow,
       effort,
       log: (msg) => this.host.appendLine(redact(msg)),
       timeouts: this.acpClientTimeouts(),
@@ -12184,6 +11991,7 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
         provider: session.provider,
       });
       postSessionGoal();
+      if (compactAt !== undefined && client.autoCompactThreshold?.() !== undefined) this.emit(session, { type: "contextUsage" });
       if (session.provider === "deepseek") this.emit(session, sessionModeMessage(session, this.displayMode(session)));
       if (session.provider === "grok") {
         const metaEnabled = parseFeedbackEnabledMeta(res);
@@ -12224,6 +12032,7 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
     client.on("modelChanged", (id) => {
       if (gen !== session.gen) return;
       this.emit(session, { type: "modelChanged", modelId: id });
+      if (compactAt !== undefined && client.autoCompactThreshold?.() !== undefined) this.emit(session, { type: "contextUsage" });
       if (session.provider === "deepseek") this.emit(session, sessionModeMessage(session, this.displayMode(session)));
       // Antigravity's meter shows the quota of the model in use; another model may draw on the other one.
       if (session.provider === "agy") this.publishSubscriptionUsage(session);
@@ -12590,6 +12399,12 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
       if (gen !== session.gen) return;
       this.applyMcpNotification(session, method, params);
     });
+    const postAutoCompaction = (report: ReportedAutoCompaction) => {
+      if (gen !== session.gen || session.replaying) return;
+      this.emit(session, { type: "autoCompactNotice", text: autoCompactNotice(report, client.autoCompactThreshold()) });
+    };
+    client.on("autoCompaction", postAutoCompaction);
+    let grokAutoCompaction = false;
     client.on("xaiNotification", (u) => {
       if (gen !== session.gen) return;
       // The post-compaction context size rides this live rail
@@ -12609,7 +12424,9 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
       // context is unchanged, so the donut needs no refresh; flag it so a manual
       // /compact paints the failure instead of a false "Compacted.", and surface
       // a note.
+      if (kind === "auto_compact_cancelled") grokAutoCompaction = false;
       if (kind === "auto_compact_failed") {
+        grokAutoCompaction = false;
         session.sawCompactNotification = true;
         session.sawCompactFailed = true;
         const err = (u as { error?: unknown })?.error;
@@ -12631,7 +12448,14 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
       // from the slash path). Dedicated (not a messageChunk) so it finalizes any
       // active bubble and can't reorder the agent's answer. Not persisted.
       const autoCompactNote = autoCompactStartedNote(u);
-      if (autoCompactNote) this.emit(session, { type: "autoCompactNotice", text: autoCompactNote });
+      if (autoCompactNote) {
+        if (compactAt !== undefined) grokAutoCompaction = true;
+        else this.emit(session, { type: "autoCompactNotice", text: autoCompactNote });
+      }
+      if (kind === "auto_compact_completed" && grokAutoCompaction) {
+        grokAutoCompaction = false;
+        postAutoCompaction({ before: u.tokens_before, after: compactUsed ?? undefined });
+      }
       // NB: the raw `xaiNotification` forward to the webview was removed — the
       // webview ignores it, so buffering every notification (incl. ~2s-cadence
       // subagent_progress) only bloated the session replay buffer. The kinds we
@@ -12766,7 +12590,6 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
       await client.start();
       clock.record("spawn+init", clock.elapsed(spawnAt));
       if (gen !== session.gen) { client.dispose(); return undefined; }
-      const defaultModel = opts.modelId ?? this.providerDefaultForProject(cwd, session.provider) ?? "";
       if (resumeId) {
         replayBegan = true;
         // Queue any saved plans BEFORE replay starts so the webview can interleave
@@ -12958,6 +12781,9 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
       // the startup window (#37).
       session.priming = false;
       session.needsProvider = false;
+      if (!resumeId && compactAt !== undefined && session.provider === "grok") {
+        void this.refreshContextFromSessionInfo(session, gen, { force: true });
+      }
       this.pool.add(session);
       this.touch(session);
       this.reapPool(); // enforce the LRU cap now that the pool grew
@@ -14040,6 +13866,12 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
         await this.host.getConfiguration("grok")
           .update("promptNav", !!msg.value, "global");
         break;
+      case "setAutoCompact": {
+        const cfg = this.host.getConfiguration("grok");
+        if (msg.key === "enabled" && typeof msg.value === "boolean") await cfg.update("autoCompactEnabled", msg.value, "global");
+        if (msg.key === "tokens" && isAutoCompactPreset(msg.value)) await cfg.update("autoCompactAt", msg.value, "global");
+        break;
+      }
       case "setPinLiveWorkflows":
         await this.host.getConfiguration("grok")
           .update("pinLiveWorkflows", !!msg.value, "global");
@@ -15965,24 +15797,17 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
       ? offset + entries.length
       : Math.max(offset + entries.length, combinedPage?.providerCursor.grokOffset ?? 0);
     const total = query ? (merged?.length ?? 0) : (grok?.total ?? 0) + adapter.length;
-    const hideAuto = this.hideAutoSessions();
-    const visible = hideAuto
-      ? entries.filter((e) => e.id === activeId || !shouldHideAutoSession(e.displayName, undefined))
-      : entries;
-    const visibleDots: Record<string, Dot> = {};
-    for (const entry of visible) visibleDots[entry.id] = this.dotForId(entry.id);
     return {
       type: "sessions",
-      entries: visible,
+      entries,
       activeId,
-      dots: visibleDots,
+      dots,
       offset,
-      total: hideAuto ? visible.length : total,
+      total,
       hasMore: query ? nextOffset < total : combinedPage?.hasMore ?? false,
       nextOffset,
       ...(!query && combinedPage ? { providerCursor: combinedPage.providerCursor } : {}),
       query,
-      hideAutoSessions: hideAuto,
     };
   }
 
@@ -16384,7 +16209,6 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
     const offset = Math.max(0, opts?.offset ?? 0);
     const limit = opts?.limit ?? SESSION_PAGE_SIZE;
     const query = (opts?.query ?? "").trim().toLowerCase();
-    const hideAuto = this.hideAutoSessions();
     // Stale per-tab / selected cwds must not scan a closed project's catalog.
     const authorized = this.authorizedSessionCwds();
     const listCwd = authorizedListCwd(cwd, authorized, pathsEqual);
@@ -16436,22 +16260,16 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
     let pageEntries: SessionListEntry[];
     let total: number;
     let nextOffset: number;
-    const filterAuto = (entries: SessionListEntry[]) => {
-      if (!hideAuto) return entries;
-      return entries.filter((e) => e.id === activeId || !shouldHideAutoSession(e.displayName, undefined));
-    };
-    if (query || hideAuto) {
-      // Search and hide-auto need names, so read (cache-backed) the whole list once, then filter.
+    if (query) {
+      // Search needs names for everything, so read (cache-backed) the whole list once, then filter.
       const all = this.readEntriesCachedMulti(index.map((e) => e.id), mtimeById, cwdById, overrides, grokHome, log)
         .filter((e) => e.kind !== "subagent");
       all.sort((a, b) => b.updatedAt - a.updatedAt);
-      const matched = filterAuto(query
-        ? all.filter(
-            (e) =>
-              e.displayName.toLowerCase().includes(query) ||
-              (e.worktreeLabel && e.worktreeLabel.toLowerCase().includes(query)),
-          )
-        : all);
+      const matched = all.filter(
+        (e) =>
+          e.displayName.toLowerCase().includes(query) ||
+          (e.worktreeLabel && e.worktreeLabel.toLowerCase().includes(query)),
+      );
       total = matched.length;
       pageEntries = matched.slice(offset, offset + limit);
       nextOffset = offset + pageEntries.length;
@@ -16540,7 +16358,6 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
       hasMore,
       nextOffset,
       query: opts?.query ?? "",
-      hideAutoSessions: hideAuto,
     };
   }
 
@@ -20019,6 +19836,7 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
       steerByDefault: cfg.get("steerByDefault", false),
       expandDiffCard: cfg.get("expandDiffCard", false),
       promptNav: cfg.get("promptNav", true),
+      autoCompactSettings: this.autoCompactSettings(),
       museSettings: this.museSettings(),
       museSandboxUnavailable: !!museSandboxUnavailable(isCloudEnvironment()),
       pinLiveWorkflows: cfg.get("pinLiveWorkflows", true),
@@ -20236,7 +20054,7 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
    */
   private rehydrateWebviewFromFocused(): void {
     const session = this.focused;
-    const wv = this.webviewFor(session);
+    const wv = this.view?.webview;
     if (!wv) return;
     this.touch(session);
     this.markRead(session);
@@ -20304,8 +20122,8 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
 
   private postChips(session: Session = this.focused): void {
     const remoteMessage: HostMsg = { type: "chips", chips: session.chips };
-    const webview = session === this.focused ? this.webviewFor(session) : undefined;
-    if (webview) {
+    if (session === this.focused && this.view) {
+      const webview = this.view.webview;
       const localMessage: HostMsg = { type: "chips", chips: this.localPreviewChips(session, webview) };
       void webview.postMessage(localMessage);
     }
@@ -20438,9 +20256,7 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
   ]);
   private post(message: HostMsg): void {
     if (this.focused.suppressContent && GrokSidebar.SUPPRESS_TYPES.has(message.type)) return;
-    const chat = this.webviewFor(this.focused);
-    if (chat) chat.postMessage(message);
-    else if (!this.usesPanelTabs()) this.view?.webview.postMessage(message);
+    this.view?.webview.postMessage(message);
     this.mirrorToProjectsRail(message);
     if (GrokSidebar.DEVICE_GLOBAL_REMOTE_TYPES.has(message.type)) {
       this.broadcastRemoteDevice(message);
@@ -20458,11 +20274,8 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
   /** Post to the VS Code webview only (plus catalog mirror to the projects rail). */
   private postLocal(message: HostMsg): void {
     this.postTap?.("local", message);
-    const chat = this.webviewFor(this.focused);
-    if (chat) chat.postMessage(message);
-    else if (!this.usesPanelTabs()) this.view?.webview.postMessage(message);
+    this.view?.webview.postMessage(message);
     this.mirrorToProjectsRail(message);
-    this.postToSessions(message);
   }
 
   /**
@@ -21067,6 +20880,10 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
    * focused one, so this is behaviorally identical to `post`.)
    */
   private emit(session: Session, message: HostMsg): void {
+    if (message.type === "contextUsage") {
+      const autoCompact = session.client?.autoCompactThreshold?.(message.window, message.autoCompactThresholdPercent);
+      if (autoCompact !== undefined) message = { ...message, autoCompact };
+    }
     if (message.type === "setBusy") {
       if (message.value && message.locked) this.setStartupStage(session, "starting");
       else if (!message.value && session.startup) this.setStartupStage(session, null);
@@ -21098,11 +20915,10 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
     }
     if (session === this.focused) {
       this.postTap?.("local", message);
-      const webview = this.webviewFor(session);
+      const webview = this.view?.webview;
       if (webview) webview.postMessage(this.localizeHistoryMessage(message, webview));
       // Active-session identity for the projects rail (highlight + pin home).
       this.mirrorToProjectsRail(message);
-      this.postToSessions(message);
     }
     if (!session.replaying || message.type === "startupStatus") this.sendRemoteSession(session, message);
   }
@@ -21148,10 +20964,9 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
     }
     if (session !== this.focused) return;
     this.postTap?.("local", message);
-    const webview = this.webviewFor(session);
+    const webview = this.view?.webview;
     if (webview) webview.postMessage(this.localizeHistoryMessage(message, webview));
     this.mirrorToProjectsRail(message);
-    this.postToSessions(message);
   }
 
   /** Desk-targeted, non-replayable delivery for one-shot notices. */
@@ -21159,10 +20974,9 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
     if (session.suppressContent && GrokSidebar.SUPPRESS_TYPES.has(message.type)) return;
     if (session !== this.focused) return;
     this.postTap?.("local", message);
-    const webview = this.webviewFor(session);
+    const webview = this.view?.webview;
     if (webview) webview.postMessage(this.localizeHistoryMessage(message, webview));
     this.mirrorToProjectsRail(message);
-    this.postToSessions(message);
   }
 
   private async replayLoadedHistory(session: Session, load: () => Promise<void>, id?: string): Promise<void> {
@@ -21420,7 +21234,7 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
     this.markRead(session); // opening it clears any unread (green/red) badge
     this.refreshWorkflowCompletions(session);
     if (session.provider === "deepseek") void session.client?.refreshCommands?.();
-    const wv = this.webviewFor(session);
+    const wv = this.view?.webview;
     // Both surfaces need it, and the desk has the same gap the browser does —
     // re-focusing a live conversation never said which agent it belongs to.
     const identity = this.sessionIdentityFrame(session);
@@ -22126,9 +21940,7 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
     const id = session.activeSessionId;
     if (!id) return;
     const message: HostMsg = { type: "sessionDot", id, dot: this.dotForId(id) };
-    const chat = this.webviewFor(this.focused);
-    if (chat) chat.postMessage(message);
-    else if (!this.usesPanelTabs()) this.view?.webview.postMessage(message);
+    this.view?.webview.postMessage(message);
     this.mirrorToProjectsRail(message);
     const overrides = this.state.get<SessionMetaOverrides>(SESSION_META_KEY, {});
     const sent = new Set<string>();
@@ -22645,7 +22457,6 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
     // After the sweep, not before: the sweep can retire the empty session this
     // one replaced, and a list built ahead of it would show a row that is gone.
     this.postSessionsList();
-    this.revealChat();
   }
 
   private focusRemoteSession(clientId: string, session: Session, notifyCatalog = true): void {
@@ -23177,7 +22988,6 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
     // a conversation is not a request to change which project you are in.
     // Desktop's own selectRepo does the whole switch; this is the half VS Code
     // needs because it has no folder to switch.
-    this.revealChat();
     if (this.host.canSwitchWorkspaceFolder) return;
     const openedIn = this.resolveLocalRepoTarget(this.sessionCwd(this.focused));
     if (openedIn && !pathsEqual(openedIn.cwd, this.selectedRepoCwd || "")) {
@@ -24469,7 +24279,6 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
       if (category) {
         void this.settingsEditor.webview.postMessage({ type: "settingsCategory", category });
       }
-      void this.refreshCommunityLagOnSettings();
       return;
     }
     const panel = this.host.openEditorWebview({
@@ -24497,21 +24306,6 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
         const text = (e as Error)?.message ?? String(e);
         this.host.appendLine(`[settings] ${msg.type} failed: ${text}`);
       });
-    });
-    void this.refreshCommunityLagOnSettings();
-  }
-
-  private async refreshCommunityLagOnSettings(): Promise<void> {
-    const panel = this.settingsEditor;
-    if (!panel) return;
-    const lag = await peekCommunityLag(this.context.extensionVersion);
-    if (this.settingsEditor !== panel) return;
-    void panel.webview.postMessage({
-      type: "communityLagStatus",
-      base: lag.base,
-      latest: lag.latest || "",
-      behind: lag.behind,
-      error: lag.error || "",
     });
   }
 
@@ -24550,6 +24344,7 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
         steerByDefault: cfg.get("steerByDefault", false),
         expandDiffCard: cfg.get("expandDiffCard", false),
         promptNav: cfg.get("promptNav", true),
+        autoCompactSettings: this.autoCompactSettings(),
         museSettings: this.museSettings(),
         museSandboxUnavailable: !!museSandboxUnavailable(isCloudEnvironment()),
         pinLiveWorkflows: cfg.get("pinLiveWorkflows", true),
@@ -24580,11 +24375,6 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
         providersChecking: this.providerRefreshInFlight,
         githubState: this.githubStatePayload(),
         extVersion: this.context.extensionVersion,
-        communityBase: COMMUNITY_BASE_VERSION,
-        communityLatest: "",
-        communityBehind: false,
-        communityError: "",
-        communityReleasesUrl: COMMUNITY_RELEASES_PAGE,
         cliVersion: this.providerCliVersions.grok || "",
         hostKind: "extension" as const,
         hostName: deviceDisplayName(os.hostname(), process.platform, os.release()),
@@ -24632,7 +24422,7 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
   html, body { background: var(--vscode-editor-background, var(--vscode-sideBar-background)); }
 </style>
 <link rel="stylesheet" href="${mediaUri("settings.css")}" />
-<title>Grok30m Settings</title>
+<title>Grok Settings</title>
 </head>
 <body class="settings-page">
   <div id="settings-root"></div>
@@ -24661,6 +24451,7 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
             remoteHandoffSupported: typeof msg.handoffReady === "boolean" });
         }
         if (msg.type === "museSettings") surface.update({ museSettings: msg.value });
+        if (msg.type === "autoCompactSettings") surface.update({ autoCompactSettings: msg.value });
         if (msg.type === "deskAlerts") surface.update({ deskAlerts: msg.value });
         if (msg.type === "voiceConfigured") {
           surface.update({ voiceConfigured: !!msg.value, voiceBackendState: msg.backendState,
@@ -24674,14 +24465,6 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
           } };
           if (msg.current) next.cliVersion = msg.current;
           surface.update(next);
-        }
-        if (msg.type === "communityLagStatus") {
-          surface.update({
-            communityBase: msg.base || "",
-            communityLatest: msg.latest || "",
-            communityBehind: !!msg.behind,
-            communityError: msg.error || "",
-          });
         }
         if (msg.type === "providerState" && Array.isArray(msg.providers)) {
           surface.update({ providers: msg.providers, providersChecking: msg.checking === true });
@@ -24747,9 +24530,9 @@ ${many ? `${working.length} conversations are` : "A conversation is"} still work
       ? `
   <aside id="projects-rail" class="projects-rail" aria-label="Projects">
     <div class="rail-top">
-      <span class="rail-brand" title="Grok30m">
+      <span class="rail-brand" title="Grok Build Desktop">
         <span class="mark" style="--rail-mark:url('${railMark}')" aria-hidden="true"></span>
-        <span class="wordmark"><b>Grok</b><span class="dim">30m</span></span>
+        <span class="wordmark"><b>Grok</b> <span class="dim">Build</span></span>
       </span>
       <button id="desk-rail-toggle" class="rail-icon-btn" type="button" title="Hide projects" aria-label="Hide projects" aria-expanded="true">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>
@@ -24839,7 +24622,7 @@ ${openMain}
     </div>
     <button id="repo-btn" class="repo-chip" type="button" title="Choose repository"></button>
     <button id="remote-btn" class="icon-btn remote-btn" title="Remote control" hidden></button>
-    ${this.useSessionsSidebar() ? "" : `<button id="history-btn" class="icon-btn" title="Session history"></button>`}
+    <button id="history-btn" class="icon-btn" title="Session history"></button>
     <button id="new-btn" class="icon-btn" title="New session"></button>
     ${this.host.canSwitchWorkspaceFolder ? `<div id="session-head-actions"></div>` : ""}
     ${this.host.canSwitchWorkspaceFolder ? "" : `<div id="vscode-session-actions"></div>`}
@@ -24850,8 +24633,7 @@ ${fileShellOpen}
   <main id="messages" class="messages">
     <div class="welcome" id="welcome">
       <span class="welcome-mark" role="img" aria-label="AFK Pilot" style="--welcome-mark:url('${resourceUri("grok-icon.svg")}')"></span>
-      <h2>${isCloudEnvironment() ? "AFK Pilot Cloud" : "Grok30m"}</h2>
-      ${isCloudEnvironment() ? "" : `<p class="welcome-byline muted">30m fork of Grok Build (Community) — <a href="https://github.com/thirtym/grok30m" class="muted-link">thirtym/grok30m</a></p>`}
+      <h2>${isCloudEnvironment() ? "AFK Pilot Cloud" : "AFK Pilot"}</h2>
       <p id="welcome-version" class="muted welcome-status-busy"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg><span>Starting</span></p>
       <div id="welcome-onboarding"></div>
     </div>
