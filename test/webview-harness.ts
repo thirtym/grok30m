@@ -98,8 +98,7 @@ export function bootWebview(opts: {
   ready?: boolean;
   remote?: boolean;
   vscode?: boolean;
-  /** Grok30m Sessions sidebar: chat HTML has no #history-btn. */
-  sessionsSidebar?: boolean;
+  strings?: Readonly<Record<string, string>>;
   postMessage?: (message: Posted) => unknown;
   beforeScripts?: (window: Window) => void;
 } = {}): Harness {
@@ -122,10 +121,10 @@ export function bootWebview(opts: {
     const newBtn = doc.getElementById("new-btn");
     newBtn?.parentElement?.insertBefore(slot, newBtn.nextSibling);
   }
-  if (opts.sessionsSidebar) doc.getElementById("history-btn")?.remove();
   // What the relay's chat.html sets before loading chat.js. Gates the remote-only
   // affordances (repo switcher) and suppresses the host-only ones.
   if (opts.remote) (window as any).grokRemoteClient = true;
+  if (opts.strings) (window as any).__grokL10n = opts.strings;
   if (opts.beforeScripts) opts.beforeScripts(window);
   (window as any).eval(helperSrc);
   (window as any).eval(marksSrc);

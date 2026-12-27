@@ -1,4 +1,47 @@
 (function (root) {
+  // Panel text in the editor's display language. The English sentence is the
+  // key, `{0}` marks an argument. The host injects the bundle before any script
+  // (src/webview-l10n.ts); without one, or for a key it lacks, the English
+  // shows. Desktop, phones and browsers have no bundle. Only text a person
+  // reads goes through here: never a value that is compared, stored or sent.
+  function l10n(key, ...args) {
+    const strings = root.__grokL10n;
+    const value = strings && Object.hasOwn(strings, key) ? strings[key] : "";
+    const text = typeof value === "string" && value ? value : key;
+    return args.length
+      ? text.replace(/\{(\d+)\}/g, (match, index) => (index in args ? String(args[index]) : match))
+      : text;
+  }
+  // Names a key for a later lookup. l10n:extract collects both calls.
+  const l10nKey = (key) => key;
+  // The English behind a translated text, so search finds it by either word.
+  let l10nSources = null;
+  function l10nSource(text) {
+    const strings = root.__grokL10n;
+    if (!strings) return text;
+    if (!l10nSources) l10nSources = new Map(Object.entries(strings).map(([key, value]) => [value, key]));
+    return l10nSources.get(text) || text;
+  }
+  // The host writes these dialogs once, in English, for every surface holding
+  // the session, so the page that draws one translates it. Line by line: the
+  // quoted prompt in the middle is the user's own and matches nothing here.
+  const HOST_DIALOG_LINES = new Set([
+    l10nKey("Edit this message?"),
+    l10nKey("Edit your last message?"),
+    l10nKey("It will be removed from the conversation and put back in the composer so you can change it and send again."),
+    l10nKey("Grok's reply to it will be discarded and any files it changed in that turn will be restored."),
+    l10nKey("Edit"),
+    l10nKey("Rewind past this message?"),
+    l10nKey("Rewind to this message?"),
+    l10nKey("This message and everything after it will be discarded, and files restored to the snapshot taken before it."),
+    l10nKey("This cannot be undone (unless you have the changes in git)."),
+    l10nKey("Rewind"),
+  ]);
+  function l10nHostDialog(text) {
+    return typeof text !== "string" ? text
+      : text.split("\n").map(line => (HOST_DIALOG_LINES.has(line) ? l10n(line) : line)).join("\n");
+  }
+
   // Kept set-equal to INTERNAL_PROVIDERS by provider-enumerations.test.ts.
   const PROVIDER_ACTIONS = {
     // `fork`: "Continue in a new chat" has something that works. Only Grok's
@@ -16,7 +59,7 @@
   }
   function clearHistoryConfirmation(cwd) {
     const names = Object.values(PROVIDER_ACTIONS).filter(p => p.deleteHistory).map(p => p.label);
-    return `Deletes ${names.join(", ")} conversations for:\n${cwd}\n\nOpen conversations are kept. This cannot be undone.`;
+    return l10n("Deletes {0} conversations for:\n{1}\n\nOpen conversations are kept. This cannot be undone.", names.join(", "), cwd);
   }
   // Both the standalone VS Code Settings webview and the chat mount this
   // catalog extension. Rows stay hidden until the host supplies availability.
@@ -25,41 +68,56 @@
       if (!api || api.ROWS.some(row => row.id === "voiceBackend")) return;
       const known = s => !!(s && s.voiceBackendState);
       const google = s => typeof s?.voiceBackendState?.hasGoogle === "boolean";
-      const googleDataUse = "On Google’s free tier, Google may use your audio to improve its products.";
       api.ROWS.splice(api.ROWS.findIndex(row => row.id === "voiceSendPhrase"), 0, {
-        id: "voiceBackend", category: "voice", title: "Transcription backend", kind: "select",
-        description: "Auto prefers OpenAI for Codex and xAI for Grok or Claude, using the other when its credential is available. A change applies to the next recording.",
+        id: "voiceBackend", category: "voice", title: l10n("Transcription backend"), kind: "select",
+        description: l10n("Auto prefers OpenAI for Codex and xAI for Grok or Claude, using the other when its credential is available. A change applies to the next recording."),
         describe(s) {
           return google(s)
-            ? "Auto prefers Google for Antigravity, OpenAI for Codex, and xAI for other agents. If needed, it tries available credentials in this order: xAI, OpenAI, Google. A change applies to the next recording."
+            ? l10n("Auto prefers Google for Antigravity, OpenAI for Codex, and xAI for other agents. If needed, it tries available credentials in this order: xAI, OpenAI, Google. A change applies to the next recording.")
             : this.description;
         },
-        options: [{ value: "auto", label: "Auto" }, { value: "xai", label: "xAI" }, { value: "openai", label: "OpenAI" }],
+        options: [{ value: "auto", label: l10n("Auto") }, { value: "xai", label: "xAI" }, { value: "openai", label: "OpenAI" }],
         optionsFor(s) { return google(s) ? [...this.options, { value: "google", label: "Google" }] : this.options; },
         defaultValue: "auto", visible: known,
         get: s => (google(s) && s.voiceBackendState.googlePreference) || s.voiceBackendState.preference,
         message: value => ({ type: "setVoiceBackend", value }),
       }, {
-        id: "voiceBackendAvailability", category: "voice", title: "Transcription credentials", kind: "status",
+        id: "voiceBackendAvailability", category: "voice", title: l10n("Transcription credentials"), kind: "status",
         visible: known,
-        describe: (s, env) => "OpenAI: " + (s.voiceBackendState.hasOpenAi ? "key available" : "needs an API key")
-          + ". xAI: " + (s.voiceBackendState.hasXai ? "credential available" : "needs a key or Grok sign-in")
-          + (google(s) ? ". Google: " + (s.voiceBackendState.hasGoogle ? "key available" : "needs a Gemini API key") : "")
-          + ". Codex / ChatGPT sign-in does not include transcription API access. OpenAI API usage is billed separately."
-          + (google(s) && env?.isRemote ? " " + googleDataUse : ""),
+        describe: (s, env) => {
+          const { hasOpenAi, hasXai, hasGoogle } = s.voiceBackendState;
+          const credentials = hasOpenAi
+            ? l10n(hasXai
+              ? "OpenAI: key available. xAI: credential available."
+              : "OpenAI: key available. xAI: needs a key or Grok sign-in.")
+            : l10n(hasXai
+              ? "OpenAI: needs an API key. xAI: credential available."
+              : "OpenAI: needs an API key. xAI: needs a key or Grok sign-in.");
+          if (!google(s)) {
+            return l10n("{0} Codex / ChatGPT sign-in does not include transcription API access. OpenAI API usage is billed separately.", credentials);
+          }
+          if (env?.isRemote) {
+            return l10n(hasGoogle
+              ? "{0} Google: key available. Codex / ChatGPT sign-in does not include transcription API access. OpenAI API usage is billed separately. On Google’s free tier, Google may use your audio to improve its products."
+              : "{0} Google: needs a Gemini API key. Codex / ChatGPT sign-in does not include transcription API access. OpenAI API usage is billed separately. On Google’s free tier, Google may use your audio to improve its products.", credentials);
+          }
+          return l10n(hasGoogle
+            ? "{0} Google: key available. Codex / ChatGPT sign-in does not include transcription API access. OpenAI API usage is billed separately."
+            : "{0} Google: needs a Gemini API key. Codex / ChatGPT sign-in does not include transcription API access. OpenAI API usage is billed separately.", credentials);
+        },
       }, {
-        id: "configureOpenAiVoice", category: "voice", title: "OpenAI voice API key", kind: "action",
-        description: "Set the key on this host, or use OPENAI_API_KEY in its environment. The key is never sent to the chat or remote clients.",
-        actionLabel: "Set API key", hostLocal: true, visible: known,
+        id: "configureOpenAiVoice", category: "voice", title: l10n("OpenAI voice API key"), kind: "action",
+        description: l10n("Set the key on this host, or use OPENAI_API_KEY in its environment. The key is never sent to the chat or remote clients."),
+        actionLabel: l10n("Set API key"), hostLocal: true, visible: known,
         message: () => ({ type: "configureOpenAiVoice" }),
       }, {
-        id: "configureGoogleVoice", category: "voice", title: "Google voice API key", kind: "action",
-        description: "Uses the Gemini API key saved for Antigravity, or set one here. A free key works, but Google may then use your audio to improve its products. Google AI Pro and Ultra credits can pay for a paid key.",
+        id: "configureGoogleVoice", category: "voice", title: l10n("Google voice API key"), kind: "action",
+        description: l10n("Uses the Gemini API key saved for Antigravity, or set one here. A free key works, but Google may then use your audio to improve its products. Google AI Pro and Ultra credits can pay for a paid key."),
         links: [
-          { label: "Get a key in AI Studio", href: "https://aistudio.google.com/api-keys" },
-          { label: "Which key?", href: "https://github.com/phuryn/grok-build-vscode/blob/main/docs/voice-setup.md#google--gemini-api-key" },
+          { label: l10n("Get a key in AI Studio"), href: "https://aistudio.google.com/api-keys" },
+          { label: l10n("Which key?"), href: "https://github.com/phuryn/grok-build-vscode/blob/main/docs/voice-setup.md#google--gemini-api-key" },
         ],
-        actionLabel: "Set API key", hostLocal: true, visible: google,
+        actionLabel: l10n("Set API key"), hostLocal: true, visible: google,
         message: () => ({ type: "configureGoogleVoice" }),
       });
     },
@@ -413,13 +471,13 @@
     const base = typeof now === "number" ? now : Date.now();
     const diff = base - ts;
     const sec = Math.round(diff / 1000);
-    if (sec < 60) return `${sec}s ago`;
+    if (sec < 60) return l10n("{0}s ago", sec);
     const min = Math.round(sec / 60);
-    if (min < 60) return `${min}m ago`;
+    if (min < 60) return l10n("{0}m ago", min);
     const hr = Math.round(min / 60);
-    if (hr < 24) return `${hr}h ago`;
+    if (hr < 24) return l10n("{0}h ago", hr);
     const day = Math.round(hr / 24);
-    if (day < 7) return `${day}d ago`;
+    if (day < 7) return l10n("{0}d ago", day);
     return new Date(ts).toLocaleDateString();
   }
 
@@ -2285,22 +2343,22 @@
     if (o.canClone) {
       items.push({
         id: "clone",
-        label: "Clone from GitHub",
-        description: "Pick a repository, or type a URL.",
+        label: l10n("Clone from {0}", "GitHub"),
+        description: l10n("Pick a repository, or type a URL."),
       });
     }
     if (o.canCreate) {
       items.push({
         id: "new",
-        label: "New project",
-        description: "Name it. We make the folder.",
+        label: l10n("New project"),
+        description: l10n("Name it. We make the folder."),
       });
     }
     if (o.canImport !== false) {
       items.push({
         id: "import",
-        label: "Import a folder",
-        description: "Choose one you already have.",
+        label: l10n("Import a folder"),
+        description: l10n("Choose one you already have."),
       });
     }
     return items;
@@ -2311,35 +2369,34 @@
   /** Token-step copy. The words "fine-grained token" are the link to mint one. */
   function fillFineGrainedTokenHint(el, doc, className) {
     el.textContent = "";
-    el.appendChild(doc.createTextNode("Paste a "));
+    const [before, after] = l10n("Paste a {0} (one repository, Contents: Read, an expiry) or a classic PAT. It is sent once and never shown again.").split("{0}");
+    el.appendChild(doc.createTextNode(before));
     const a = doc.createElement("a");
     a.href = GITHUB_FINE_GRAINED_TOKEN_URL;
     a.target = "_blank";
     a.rel = "noopener noreferrer";
     if (className) a.className = className;
-    a.textContent = "fine-grained token";
+    a.textContent = l10n("fine-grained token");
     el.appendChild(a);
-    el.appendChild(doc.createTextNode(
-      " (one repository, Contents: Read, an expiry) or a classic PAT. It is sent once and never shown again.",
-    ));
+    el.appendChild(doc.createTextNode(after));
   }
 
   /** Copy for each form, keyed the same way the menu items are. */
   const ADD_PROJECT_FORMS = {
     "new": {
-      title: "New project",
-      body: "We'll create the folder for you. You can move it later.",
-      label: "Project name",
-      placeholder: "Q3 Positioning",
-      confirm: "Create",
+      title: l10n("New project"),
+      body: l10n("We'll create the folder for you. You can move it later."),
+      label: l10n("Project name"),
+      placeholder: l10n("Q3 Positioning"),
+      confirm: l10n("Create"),
       busy: "Creating",
     },
     clone: {
-      title: "Clone from GitHub",
-      body: "Pick a repository, or type a URL or owner/repo.",
-      label: "Repository",
-      placeholder: "owner/repo or https://github.com/you/project",
-      confirm: "Clone",
+      title: l10n("Clone from {0}", "GitHub"),
+      body: l10n("Pick a repository, or type a URL or {0}.", "owner/repo"),
+      label: l10n("Repository"),
+      placeholder: l10n("{0} or {1}", "owner/repo", "https://github.com/you/project"),
+      confirm: l10n("Clone"),
       busy: "Cloning",
     },
   };
@@ -2375,11 +2432,11 @@
     const text = String(raw || "").trim();
     if (!text) return { filter: "", typed: null };
     if (/^https?:\/\//i.test(text) || /^git@/i.test(text) || /^ssh:\/\//i.test(text)) {
-      return { filter: text, typed: { kind: "url", value: text, label: "Clone " + text } };
+      return { filter: text, typed: { kind: "url", value: text, label: l10n("Clone {0}", text) } };
     }
     const nwo = text.replace(/\.git$/i, "");
     if (GITHUB_OWNER_REPO.test(nwo)) {
-      return { filter: text, typed: { kind: "ownerRepo", value: nwo, label: "Clone " + nwo } };
+      return { filter: text, typed: { kind: "ownerRepo", value: nwo, label: l10n("Clone {0}", nwo) } };
     }
     return { filter: text, typed: null };
   }
@@ -2469,7 +2526,7 @@
 
     const collisionLabel = doc.createElement("label");
     collisionLabel.className = "add-project-label";
-    collisionLabel.textContent = "Folder name";
+    collisionLabel.textContent = l10n("Folder name");
     collisionLabel.hidden = true;
     const collisionId = "add-project-collision-" + kind;
     collisionLabel.setAttribute("for", collisionId);
@@ -2513,18 +2570,18 @@
     githubChoice.className = "add-project-github-choice";
     const githubChoiceHeading = doc.createElement("div");
     githubChoiceHeading.className = "add-project-github-heading";
-    githubChoiceHeading.textContent = "Connect GitHub";
+    githubChoiceHeading.textContent = l10n("Connect {0}", "GitHub");
     const githubChoiceDesc = doc.createElement("p");
     githubChoiceDesc.className = "add-project-github-desc";
-    githubChoiceDesc.textContent = "Sign in with the GitHub CLI. You will open a link and confirm a short code.";
+    githubChoiceDesc.textContent = l10n("Sign in with the {0}. You will open a link and confirm a short code.", "GitHub CLI");
     const githubConnect = doc.createElement("button");
     githubConnect.type = "button";
     githubConnect.className = "onb-action add-project-github-connect";
-    githubConnect.textContent = "Connect with GitHub CLI";
+    githubConnect.textContent = l10n("Connect with {0}", "GitHub CLI");
     const githubAdvanced = doc.createElement("button");
     githubAdvanced.type = "button";
     githubAdvanced.className = "add-project-github-advanced";
-    githubAdvanced.textContent = "Use a token instead";
+    githubAdvanced.textContent = l10n("Use a token instead");
     githubChoice.appendChild(githubChoiceHeading);
     githubChoice.appendChild(githubChoiceDesc);
     githubChoice.appendChild(githubConnect);
@@ -2543,21 +2600,21 @@
     const githubCopy = doc.createElement("button");
     githubCopy.type = "button";
     githubCopy.className = "add-project-github-copy";
-    githubCopy.title = "Copy";
-    githubCopy.textContent = "Copy";
+    githubCopy.title = l10n("Copy");
+    githubCopy.textContent = l10n("Copy");
     githubCmd.appendChild(githubCode);
     githubCmd.appendChild(githubCopy);
     const githubOpen = doc.createElement("a");
     githubOpen.className = "onb-action add-project-github-open";
     githubOpen.target = "_blank";
     githubOpen.rel = "noopener noreferrer";
-    githubOpen.textContent = "Open the sign-in page";
+    githubOpen.textContent = l10n("Open the sign-in page");
     const githubNote = doc.createElement("p");
     githubNote.className = "add-project-github-note";
     const githubRecheck = doc.createElement("button");
     githubRecheck.type = "button";
     githubRecheck.className = "add-project-github-recheck";
-    githubRecheck.textContent = "Re-check connection";
+    githubRecheck.textContent = l10n("Re-check connection");
     githubRecheck.hidden = true;
     githubCard.appendChild(githubHeading);
     githubCard.appendChild(githubDesc);
@@ -2571,7 +2628,7 @@
     githubToken.hidden = true;
     const githubTokenHeading = doc.createElement("div");
     githubTokenHeading.className = "add-project-github-heading";
-    githubTokenHeading.textContent = "Connect with a token";
+    githubTokenHeading.textContent = l10n("Connect with a token");
     const githubTokenHint = doc.createElement("p");
     githubTokenHint.className = "add-project-github-desc";
     fillFineGrainedTokenHint(githubTokenHint, doc, "add-project-github-token-link");
@@ -2580,7 +2637,7 @@
     githubTokenInput.className = "add-project-github-token-input";
     githubTokenInput.autocomplete = "off";
     githubTokenInput.spellcheck = false;
-    githubTokenInput.setAttribute("aria-label", "GitHub token");
+    githubTokenInput.setAttribute("aria-label", l10n("{0} token", "GitHub"));
     const githubTokenError = doc.createElement("p");
     githubTokenError.className = "add-project-github-token-error";
     githubTokenError.setAttribute("role", "alert");
@@ -2588,11 +2645,11 @@
     const githubTokenSubmit = doc.createElement("button");
     githubTokenSubmit.type = "button";
     githubTokenSubmit.className = "onb-action add-project-github-token-submit";
-    githubTokenSubmit.textContent = "Connect with token";
+    githubTokenSubmit.textContent = l10n("Connect with token");
     const githubTokenBack = doc.createElement("button");
     githubTokenBack.type = "button";
     githubTokenBack.className = "add-project-github-advanced";
-    githubTokenBack.textContent = "Back";
+    githubTokenBack.textContent = l10n("Back");
     githubToken.appendChild(githubTokenHeading);
     githubToken.appendChild(githubTokenHint);
     githubToken.appendChild(githubTokenInput);
@@ -2615,7 +2672,7 @@
         githubCopy.textContent = "Copied";
         githubCopy.classList.add("copied");
         setTimeout(function () {
-          githubCopy.textContent = "Copy";
+          githubCopy.textContent = l10n("Copy");
           githubCopy.classList.remove("copied");
         }, 1500);
       }).catch(function () { /* clipboard blocked */ });
@@ -2626,7 +2683,7 @@
     const cancel = doc.createElement("button");
     cancel.type = "button";
     cancel.className = "add-project-btn";
-    cancel.textContent = "Cancel";
+    cancel.textContent = l10n("Cancel");
     const submit = doc.createElement("button");
     submit.type = "button";
     submit.className = "add-project-btn add-project-primary";
@@ -2688,7 +2745,7 @@
       const glyph = doc.createElement("span");
       glyph.className = "add-project-option-glyph" + (row.isPrivate ? " is-private" : " is-public");
       glyph.setAttribute("aria-hidden", "true");
-      glyph.title = row.isPrivate ? "Private" : "Public";
+      glyph.title = row.isPrivate ? l10n("Private") : l10n("Public");
       glyph.textContent = row.isPrivate ? "\u25CF" : "\u25CB";
       const copy = doc.createElement("span");
       copy.className = "add-project-option-copy";
@@ -2830,20 +2887,20 @@
       const code = g && typeof g.code === "string" ? g.code : "";
       githubOpen.removeAttribute("href");
       if (status === "waiting" && url) {
-        githubHeading.textContent = "Finish signing in to GitHub";
+        githubHeading.textContent = l10n("Finish signing in to {0}", "GitHub");
         githubDesc.textContent = code
-          ? "Open the link, then confirm this code:"
-          : "Open the link to finish signing in.";
+          ? l10n("Open the link, then confirm this code:")
+          : l10n("Open the link to finish signing in.");
         githubDesc.hidden = false;
         githubCmd.hidden = !code;
         githubCode.textContent = code;
         githubCopy.dataset.cmd = code;
-        githubCopy.textContent = "Copy";
+        githubCopy.textContent = l10n("Copy");
         githubCopy.classList.remove("copied");
         githubOpen.hidden = false;
         githubOpen.href = url;
         githubNote.hidden = false;
-        githubNote.textContent = "Keep this page open — it finishes on its own.";
+        githubNote.textContent = l10n("Keep this page open — it finishes on its own.");
         githubRecheck.hidden = true;
         return true;
       }
@@ -3012,9 +3069,11 @@
       const fix = busy || githubLive || githubStepped || !message ? "" : (s.fix || "");
       fixBtn.hidden = !fix;
       fixBtn.dataset.fix = fix || "";
-      if (fix === "auth-gh") fixBtn.textContent = "Sign in to GitHub";
+      if (fix === "auth-gh") fixBtn.textContent = l10n("Sign in to {0}", "GitHub");
       else if (fix === "install-gh") {
-        fixBtn.textContent = s.fixCommand ? "Install the GitHub CLI (" + s.fixCommand + ")" : "Install the GitHub CLI";
+        fixBtn.textContent = s.fixCommand
+          ? l10n("Install the {0} ({1})", "GitHub CLI", s.fixCommand)
+          : l10n("Install the {0}", "GitHub CLI");
       }
       const taken = typeof s.collision === "string" ? s.collision : "";
       collisionLabel.hidden = githubStepped || !taken;
@@ -3236,7 +3295,7 @@
 
   const api = { WELCOME_TIPS, welcomeTipById, welcomeTipsFor, welcomeTipCopy, splitWelcomeTipCopy, addProjectMenuItems, addProjectFolderPreview, addProjectForm, parseCloneQuery, filterGithubRepos, githubRepoNameParts, formatWaitElapsed, FILE_EXTS, HOST_MESSAGE_TYPES, WEBVIEW_MESSAGE_TYPES, isKnownHostMessage, composerHasSendIntent, explicitVisibleChips, normalizeQueuedSends, queuedSendsText, queuedSendsChips, contextOverheadTokens, nextContextBreakdown, contextBreakdownIsCurrent, parseContextWindowSize, contextWindowShrinkRisk, createPendingOverlay, getMentionQuery, applyMentionPick, looksLikeFileRef, formatRelativeTime, modelPickerLabel, modelDisplayName, MIC_STATES, nextMicState, trailingSendPhrase, versionedSiblingUrl, buildQuestionAnswers, isFreeTextOptionLabel, isSubagentToolCall, subagentLabel, cleanSubagentOutput, parseSubagentTaskResult, shouldStickToBottom, stickThresholdPx, splitMath, stripUnsupportedTex, toolFailureText, isMediaGenToolCall, mediaGenZeroRetentionHint, TOOL_LABEL_MAX, middleElide, isAdvertisedSkill, getSlashQuery, applySlashPick, filterCommands, highlightQueryParts, appendHighlightedText, commandProgramLabel, commandTextPreview, MAX_COMMAND_OUTPUT_CHARS, capCommandOutput, extractToolResultOutput, commandOutputWasCancelled, commandOutputTruncationNote, computeLineDiff, normalizeTurnEditPathKey, parseShellDeletePaths, aggregateTurnEdits, turnDiffSummaryTitle, parseAttachmentContext, parseSelectionBlocks, parseImageTags, orderPermissionOptions, defaultPermissionIndex, shouldFocusPermissionCard, isTypeThroughKey, isInterjectionText, stripInterjectionEnvelope, spokenTextFromMarkdown, isRelaySendRejection, panelReclampOnResizeAllowed, wireFullscreenSafeReclamp, distributeSidePanelWidths, chatZoomFactor, unzoomClientPx, exportSessionMarkdown, exportSessionFilename, isExportableSessionEvent, replayedUserBubbleVerdict, truncateExportEvents, flattenHistoryMessages, splitHistoryWindow, countHistoryReplayCounters, partitionHistoryCards, GITHUB_FINE_GRAINED_TOKEN_URL, fillFineGrainedTokenHint };
 
-  Object.assign(api, { PROVIDER_ACTIONS, providerSupports, clearHistoryConfirmation });
+  Object.assign(api, { PROVIDER_ACTIONS, providerSupports, clearHistoryConfirmation, l10n, l10nKey, l10nSource, l10nHostDialog });
 
   if (typeof module !== "undefined" && module.exports) {
     module.exports = api;
