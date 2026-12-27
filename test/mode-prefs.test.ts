@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { hasNativeAutoMode, isModeId, modeToRemember, rememberedEffort, sessionModes, startsInNativeAuto, startsInYolo, musePosture, museShellSandboxEnabled, usesClientAutoAccept, resolvedDefaultMode, museSandboxUnavailable } from "../src/mode-prefs";
+import { hasNativeAutoMode, isModeId, modeToRemember, rememberedMode, withRememberedMode, rememberedEffort, rememberedModelEffort, sessionModes, startsInNativeAuto, startsInYolo, musePosture, museShellSandboxEnabled, usesClientAutoAccept, resolvedDefaultMode, museSandboxUnavailable } from "../src/mode-prefs";
 import { GrokSidebar } from "../src/sidebar";
 import { Session } from "../src/session";
 
@@ -24,23 +24,37 @@ describe("remembered mode preference (#25)", () => {
     }
   }
 
+  it("keeps one mode per agent and never keeps Plan", () => {
+    let prefs = withRememberedMode(undefined, "agy", "auto");
+    prefs = withRememberedMode(prefs, "grok", "agent");
+    expect(prefs).toEqual({ agy: "auto", grok: "agent" });
+    expect(rememberedMode(prefs, "agy")).toBe("auto");
+    expect(rememberedMode(prefs, "claude")).toBeUndefined();
+    expect(rememberedMode({ agy: "plan" }, "agy")).toBeUndefined();
+    expect(rememberedMode({ agy: "bogus" as any }, "agy")).toBeUndefined();
+    expect(rememberedMode({ codex: "askApproval", agy: "acceptEdits" }, "agy")).toBe("acceptEdits");
+  });
+
   it.each(["win32", "linux", "darwin"] as const)("resolves Muse's host restriction on %s", platform => {
     expect(museSandboxUnavailable(false, platform)).toBe(platform === "win32" ? "windows" : undefined);
     expect(museSandboxUnavailable(true, platform)).toBe("cloud");
   });
 
-  it.each(["new", "existing"] as const)("approving a Grok plan restores the %s cohort's resolved mode before the verdict", cohort => {
+  it.each(["new", "existing", "own"] as const)("approving a Grok plan restores the %s mode before the verdict", cohort => {
     const sidebar = Object.create(GrokSidebar.prototype) as any;
+    // "own": Grok's own pick wins over a shared Agent another agent left.
+    const own = cohort === "own" ? { grok: "yolo", claude: "agent" } : undefined;
+    sidebar.state = { get: (key: string, fallback: unknown) => key === "grok.defaultModeByProvider" ? own : fallback };
     const session = new Session();
     session.planActive = true;
     session.pendingExitPlans.set(1, { planText: "Implement it" } as any);
     session.client = { respondExitPlan: vi.fn(() => {
       expect(session.planActive).toBe(false);
-      expect(session.autoApprove).toBe(cohort === "new");
+      expect(session.autoApprove).toBe(cohort !== "existing");
       return true;
     }) } as any;
-    sidebar.defaultModeCohort = cohort;
-    sidebar.host = { getConfiguration: () => ({ get: () => "" }) };
+    sidebar.defaultModeCohort = cohort === "own" ? "existing" : cohort;
+    sidebar.host = { getConfiguration: () => ({ get: () => cohort === "own" ? "agent" : "" }) };
     sidebar.setPlanActive = (_session: Session, active: boolean) => { session.planActive = active; };
     for (const method of ["emit", "syncHumanWait", "persistPlanVerdict", "noteAnswered", "autoApprovePendingPermissions"]) sidebar[method] = vi.fn();
     sidebar.handleExitPlan(1, "approved", undefined, session);
@@ -144,6 +158,17 @@ describe("remembered effort by provider (#151)", () => {
   it("keeps a cleared adapter preference at the provider default", () => {
     expect(rememberedEffort({ claude: "" }, "claude", "high")).toBe("");
   });
+
+  // 4.17.10 took Ultra off every ladder, but a level picked before the upgrade
+  // was still sent to Codex on every new chat while the chip said Default.
+  it("never hands back an Ultra saved before it left the picker", () => {
+    expect(rememberedEffort({ codex: "ultra" }, "codex", undefined)).toBe("");
+    expect(rememberedEffort({ muse: "ultra" }, "muse", undefined)).toBe("");
+    expect(rememberedEffort(undefined, "grok", "ultra")).toBe("");
+    const byModel = { codex: { "gpt-6-astra": "ultra", "gpt-6.2-sol": "max" } };
+    expect(rememberedModelEffort(byModel, "codex", "gpt-6-astra")).toBeUndefined();
+    expect(rememberedModelEffort(byModel, "codex", "gpt-6.2-sol")).toBe("max");
+  });
 });
 
 describe("effort picker persistence", () => {
@@ -213,10 +238,10 @@ describe("effort picker persistence", () => {
   it("applies a Muse picker change live and reads back its own saved effort", async () => {
     const { sidebar, session, cfg, values } = picker("muse");
     values["grok.defaultEffortByProvider"] = { codex: "medium", claude: "low" };
-    await sidebar.onMessage({ type: "setEffort", level: "ultra" }, "local");
-    expect(session.client!.setReasoningEffort).toHaveBeenCalledWith("ultra");
-    expect(values["grok.defaultEffortByProvider"]).toEqual({ codex: "medium", claude: "low", muse: "ultra" });
-    expect(sidebar.defaultEffortForProvider("muse")).toBe("ultra");
+    await sidebar.onMessage({ type: "setEffort", level: "max" }, "local");
+    expect(session.client!.setReasoningEffort).toHaveBeenCalledWith("max");
+    expect(values["grok.defaultEffortByProvider"]).toEqual({ codex: "medium", claude: "low", muse: "max" });
+    expect(sidebar.defaultEffortForProvider("muse")).toBe("max");
     expect(cfg.update).not.toHaveBeenCalled();
     expect(sidebar.startSession).not.toHaveBeenCalled();
     expect(sidebar.restartSession).not.toHaveBeenCalled();
