@@ -211,6 +211,19 @@ function isWorkflow(file) {
   return file === ".github/workflows" || file.startsWith(".github/workflows/");
 }
 
+/** Files whose merge conflict is settled by taking community's copy. */
+export function takesCommunityCopy(file, overlayPaths = []) {
+  if (
+    file === "package.json"
+    || file === "package-lock.json"
+    || file === "package.nls.json"
+    || file === "package.nls.zh-cn.json"
+  ) return true;
+  // The sync rewrites these after the merge so the pages and the bundles match.
+  if (/^l10n\/bundle\.l10n(\.[A-Za-z-]+)?\.json$/.test(file)) return true;
+  return overlayPaths.includes(file);
+}
+
 function keepOurWorkflows() {
   // GITHUB_TOKEN can push the merge, and GitHub rejects that push if it
   // creates or edits a workflow. There is no workflows: scope to grant it.
@@ -329,14 +342,7 @@ function applySync(decision) {
     git(["merge", "--no-commit", "--no-edit", decision.communityTag]);
   } catch {
     const files = conflictedFiles();
-    const auto = new Set([
-      "package.json",
-      "package-lock.json",
-      "package.nls.json",
-      "package.nls.zh-cn.json",
-      ...overlayPaths,
-    ]);
-    const leftover = files.filter((f) => !auto.has(f) && !isWorkflow(f));
+    const leftover = files.filter((f) => !takesCommunityCopy(f, overlayPaths) && !isWorkflow(f));
     if (leftover.length) {
       try { git(["merge", "--abort"]); } catch { /* still merging */ }
       console.error(`Merge conflicts (not auto-resolved):\n${leftover.join("\n")}`);
@@ -348,7 +354,7 @@ function applySync(decision) {
         git(["add", "--", file]);
         continue;
       }
-      if (!auto.has(file)) continue;
+      if (!takesCommunityCopy(file, overlayPaths)) continue;
       git(["checkout", "--theirs", "--", file]);
       git(["add", "--", file]);
     }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { flattenReleasePages, nextCommunityRelease, parseReleaseLines } from "../scripts/sync-community.mjs";
+import { flattenReleasePages, nextCommunityRelease, parseReleaseLines, takesCommunityCopy } from "../scripts/sync-community.mjs";
 
 describe("community release pages", () => {
   const older = { tag_name: "v4.17.1" };
@@ -50,6 +50,15 @@ describe("community release pages", () => {
       version: "4.17.2",
     });
     expect(parseReleaseLines(pretty).map((r: { tag_name: string }) => r.tag_name)).toEqual(["v4.17.7", "v4.17.2"]);
+  });
+
+  it("takes community's translation bundles when both sides edited them", () => {
+    expect(takesCommunityCopy("l10n/bundle.l10n.json")).toBe(true);
+    expect(takesCommunityCopy("l10n/bundle.l10n.zh-cn.json")).toBe(true);
+    expect(takesCommunityCopy("l10n/bundle.l10n.fr.json")).toBe(true);
+    expect(takesCommunityCopy("l10n/readme.md")).toBe(false);
+    expect(takesCommunityCopy("media/settings.js", ["media/settings.js"])).toBe(true);
+    expect(takesCommunityCopy("src/new-file.ts", ["media/settings.js"])).toBe(false);
   });
 
   it("rejects a release list that is not release objects", () => {
