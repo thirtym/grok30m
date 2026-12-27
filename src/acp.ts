@@ -5,6 +5,7 @@ import type { ChildHistoryReplay, DelegatedWorkKind } from "./acp-backend";
 import type { WebviewMsg } from "./protocol";
 import { GrokHookCalls } from "./grok-hooks";
 import { appendPastedTextContext } from "./prompt-builder";
+import { isAgyHandoff } from "./agy-handoff";
 import { ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { createInterface, Interface } from "node:readline";
 import { randomUUID } from "node:crypto";
@@ -126,7 +127,11 @@ export interface AcpClientOptions {
    * or loaded. For agents whose shared settings file another client can
    * rewrite, so each process states its method itself.
    */
-  startupAuth?: { methodId: string; meta?: Record<string, unknown> };
+  startupAuth?: { methodId: string };
+  /** Redact the saved credential if the agent sends it back. */
+  redactInbound?: (text: string) => string;
+  /** The provider history may contain a private first-prompt block. */
+  agyFork?: boolean;
   /**
    * Host-owned MCP servers for `session/new` and `session/load`. A getter is
    * read at request time so a Connect that lands after construct still applies.
@@ -267,10 +272,6 @@ export const ACP_SERVER_EXECUTED_CAPABILITIES: AcpClientCapabilities = {
   terminal: false,
 };
 
-/** Teardown budget for a backend with `stopProcess`; it is only reached by a
- *  process that would not stop, and then the usual tree kill follows. */
-export const STOP_PROCESS_BUDGET_MS = 10_000;
-
 /** Handshake every provider used before grok 1.0 — client-delegated fs. */
 export const ACP_DELEGATED_FS_CAPABILITIES: AcpClientCapabilities = {
   fs: { readTextFile: true, writeTextFile: true },
@@ -343,6 +344,10 @@ export class AcpClient extends EventEmitter {
   private humanWaitActive = false;
   private steering: BackendSteeringCapabilities;
   private forkAdvertised = false;
+  private creatingEmptyFork = false;
+  private privateAgyFork = false;
+  agyHandoffDispatched = false;
+  replayedAgyHandoff = false;
   lastPromptStopReason: string | undefined;
 
   readonly provider: AcpProvider;
@@ -572,7 +577,9 @@ export class AcpClient extends EventEmitter {
     });
 
     this.proc.stderr.on("data", (d) => {
-      const text = d.toString();
+      if (this.privateAgyFork) return;
+      const raw = d.toString();
+      const text = this.opts.redactInbound?.(raw) ?? raw;
       this.opts.log(`[stderr] ${text}`);
       this.emit("stderr", text);
     });
@@ -615,7 +622,7 @@ export class AcpClient extends EventEmitter {
     this.forkAdvertised = advertisedFork(init);
     this.emit("initialized", init);
     const auth = this.opts.startupAuth;
-    if (auth) await this.authenticate(auth.methodId, this.timeouts.requestTimeoutMs, auth.meta);
+    if (auth) await this.authenticate(auth.methodId, this.timeouts.requestTimeoutMs);
   }
 
   private async mcpServersForSession(): Promise<AcpMcpStdioServer[]> {
@@ -708,7 +715,7 @@ export class AcpClient extends EventEmitter {
     this.readNativeApprovalMode(res);
     this.emit("session", res);
 
-    const wantedModel = modelId || this.backend.defaultModelId?.(this.availableModels.map((m) => m.modelId));
+    const wantedModel = modelId;
     if (wantedModel && wantedModel !== this.currentModelId) {
       try {
         await this.setModel(wantedModel);
@@ -739,6 +746,8 @@ export class AcpClient extends EventEmitter {
     // Only an explicit spawn identifies a child until the load completes.
     this.loadingChildSessionIds = new Set();
     this.loadingSessionId = sessionId;
+    this.replayedAgyHandoff = false;
+    if (this.provider === "agy" && this.opts.agyFork) this.privateAgyFork = true;
     this.currentGoal = undefined;
     this.hookCalls.reset();
     let raw: any;
@@ -903,7 +912,7 @@ export class AcpClient extends EventEmitter {
     if (!level) return false; // "" = unset → cannot be expressed as an override
     const call = this.backend.setReasoningEffort(this.sessionId, this.currentModelId, level);
     if (!call) return false;
-    const res = "local" in call ? {} : await this.request(call.method, call.params);
+    const res = await this.request(call.method, call.params);
     const accepted = this.backend.modelSetSucceeded(res);
     if (accepted && this.provider !== "grok") {
       const state = this.backend.configState(res, {
@@ -979,7 +988,7 @@ export class AcpClient extends EventEmitter {
     }
   }
 
-  async prompt(textOrBlocks: string | PromptContentBlock[], authoredTexts?: readonly string[], pastedText = ""): Promise<PromptResultMeta> {
+  async prompt(textOrBlocks: string | PromptContentBlock[], authoredTexts?: readonly string[], pastedText = "", agyHandoff?: string): Promise<PromptResultMeta> {
     if (this.contextWindowChanging) throw new Error("Wait for the context-window change to finish.");
     const firstText = typeof textOrBlocks === "string" ? textOrBlocks : textOrBlocks[0]?.type === "text" ? textOrBlocks[0].text : "";
     if (this.provider !== "deepseek" && /^\/context-window(?:\s|$)/i.test(firstText) && !this.availableCommands.some(c => c.name === "context-window"))
@@ -1017,6 +1026,11 @@ export class AcpClient extends EventEmitter {
     if (pastedText && prompt[0]?.type === "text") {
       prompt = [{ ...prompt[0], text: appendPastedTextContext(prompt[0].text, pastedText) }, ...prompt.slice(1)];
     }
+    const carriesHandoff = this.provider === "agy" ? agyHandoff : undefined;
+    if (carriesHandoff) {
+      this.privateAgyFork = true;
+      prompt = [{ type: "text", text: carriesHandoff }, ...prompt];
+    }
     let raw: any;
     const turn: { latest?: Promise<any> } = {};
     const manualCompact = /^\/compact(?:\s|$)/i.test(firstText);
@@ -1026,7 +1040,7 @@ export class AcpClient extends EventEmitter {
       let reply = this.request("session/prompt", {
         sessionId: this.sessionId,
         prompt,
-      });
+      }, undefined, undefined, carriesHandoff ? () => { this.agyHandoffDispatched = true; } : undefined);
       turn.latest = reply;
       for (;;) {
         // A steering prompt hands back the preceding response before its own
@@ -1106,8 +1120,8 @@ export class AcpClient extends EventEmitter {
 
   /** ACP `authenticate`. Interactive methods wait on a person, so the caller
    *  sets the wait rather than the ordinary request cap. */
-  authenticate(methodId: string, timeoutMs: number, meta?: Record<string, unknown>): Promise<any> {
-    return this.request("authenticate", { methodId, ...(meta ? { _meta: meta } : {}) }, undefined, timeoutMs);
+  authenticate(methodId: string, timeoutMs: number): Promise<any> {
+    return this.request("authenticate", { methodId }, undefined, timeoutMs);
   }
 
   /** ACP `logout`: the agent clears its own stored credentials. */
@@ -1220,13 +1234,29 @@ export class AcpClient extends EventEmitter {
   }
 
   supportsTurnFork(): boolean {
-    return this.forkAdvertised && !!this.backend.fork;
+    return !!this.backend.emptyForkParams || (this.forkAdvertised && !!this.backend.fork);
   }
 
   /** Copy the conversation into a new session ID. Grok's route is whole-session only. */
   async forkSession(cwd: string, messageId?: string): Promise<{ newSessionId: string } | "unsupported"> {
     if (!this.sessionId) throw new Error("no session");
     if (messageId !== undefined && !messageId.trim()) throw new Error("Missing fork point.");
+    if (this.backend.emptyForkParams) {
+      // Keep the parent's identity, model, commands and turn state. The copy is
+      // loaded by a separate client after the host saves its name and handoff.
+      this.creatingEmptyFork = true;
+      try {
+        const r = await this.request("session/new", {
+          cwd, mcpServers: await this.mcpServersForSession(), ...this.backend.emptyForkParams(cwd),
+        });
+        if (typeof r?.sessionId !== "string" || !r.sessionId || r.sessionId === this.sessionId) {
+          throw new Error("The agent did not return a new conversation.");
+        }
+        return { newSessionId: r.sessionId };
+      } finally {
+        this.creatingEmptyFork = false;
+      }
+    }
     if (this.provider !== "grok") {
       if (!this.supportsTurnFork()) return "unsupported";
       const call = this.backend.fork!(this.sessionId, cwd, messageId);
@@ -1396,11 +1426,11 @@ export class AcpClient extends EventEmitter {
   private billingErrorLogged = false;
 
   subscriptionCredentialContext(): string | undefined {
-    return this.backend.subscriptionCredentialContext?.(this.opts.startupAuth?.methodId);
+    return this.backend.subscriptionCredentialContext?.();
   }
 
   async getSubscriptionUsage(): Promise<SubscriptionWindow[]> {
-    if (this.backend.readSubscriptionUsage) return this.backend.readSubscriptionUsage(this.opts.startupAuth?.methodId);
+    if (this.backend.readSubscriptionUsage) return this.backend.readSubscriptionUsage();
     if (this.provider !== "grok" || this.billingUnsupported) return [];
     try {
       const raw = await this.request("_x.ai/billing", {});
@@ -1570,9 +1600,6 @@ export class AcpClient extends EventEmitter {
       return Promise.resolve();
     }
     if (this.provider !== "grok") {
-      // A backend that can be asked to exit cleanly gets the time to do it.
-      const stop = this.backend.stopProcess;
-      const budget = stop ? Math.max(timeoutMs, STOP_PROCESS_BUDGET_MS) : timeoutMs;
       return new Promise<void>((resolve) => {
         let done = false;
         const finish = () => {
@@ -1593,13 +1620,9 @@ export class AcpClient extends EventEmitter {
             try { proc.kill(); } catch { /* already gone */ }
           }
         };
-        const timer = setTimeout(() => { abruptKill(); finish(); }, budget);
+        const timer = setTimeout(() => { abruptKill(); finish(); }, timeoutMs);
         proc.once("exit", finish);
         try { proc.stdin.end(); } catch { abruptKill(); }
-        if (stop && proc.pid !== undefined) {
-          stop.call(this.backend, proc.pid, this.opts.cliPath).catch((error) =>
-            this.opts.log(`[acp] ${this.backend.processName} clean stop failed: ${(error as Error).message}`));
-        }
       });
     }
     return new Promise<void>((resolve) => {
@@ -1741,10 +1764,10 @@ export class AcpClient extends EventEmitter {
   }
 
   private onLine(line: string): void {
-    const ev = parseAcpLine(line);
+    const ev = parseAcpLine(this.opts.redactInbound?.(line) ?? line);
     if (!ev) return;
     if (ev.kind === "non-json") {
-      this.opts.log(`[non-json] ${ev.line.slice(0, 200)}`);
+      if (!this.privateAgyFork) this.opts.log(`[non-json] ${ev.line.slice(0, 200)}`);
       return;
     }
     if (ev.kind === "response") {
@@ -1760,10 +1783,16 @@ export class AcpClient extends EventEmitter {
         // request that just finished.
         this.touchPendingPromptTimers();
         if (ev.error) {
-          if (this.provider !== "grok" && this.backend.isCredentialError(ev.error)) {
-            this.emit("credentialError", ev.error);
+          let error = ev.error;
+          const credential = this.provider !== "grok" && this.backend.isCredentialError(error);
+          if (this.privateAgyFork) {
+            error = credential ? { code: -32000, message: "Antigravity authentication required." }
+              : { code: ev.error.code, message: p.method === "session/load"
+                ? "Antigravity could not load this conversation." : p.isPrompt
+                  ? "Antigravity could not complete this message." : "The Antigravity request failed." };
           }
-          p.reject(ev.error);
+          if (credential) this.emit("credentialError", error);
+          p.reject(error);
         }
         else {
           try { p.onResolve?.(ev.result); }
@@ -1785,6 +1814,17 @@ export class AcpClient extends EventEmitter {
   private replaceablePrompt?: { latest?: Promise<any> };
 
   private handleSessionUpdate(u: any, meta?: any, sessionId?: string): void {
+    if (this.provider === "agy") {
+      if (!this.loadingSessionId && isForeignSessionUpdate(sessionId, this.sessionId)
+        && (this.creatingEmptyFork || u?.sessionUpdate === "available_commands_update")) return;
+      if (u?.sessionUpdate === "user_message_chunk" && isAgyHandoff(u.content?.text)) {
+        if (this.loadingSessionId && !isForeignSessionUpdate(sessionId, this.loadingSessionId)) {
+          this.replayedAgyHandoff = true;
+          this.privateAgyFork = true;
+        }
+        return;
+      }
+    }
     if (this.replaceablePrompt && u?.sessionUpdate === "user_message_chunk") return;
     const delegationSession = this.loadingSessionId ?? this.sessionId;
     if (this.routeHookUpdate(u, meta, sessionId)) return;

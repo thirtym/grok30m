@@ -1,18 +1,34 @@
 # Changelog
 
+## 4.17.4 — 2026-11-22
+
+**Every Antigravity chat runs on Google's agy CLI, and Antigravity can edit an earlier prompt, branch from a reply and continue in a new chat.**
+
+### Added
+
+- **Edit an earlier prompt, branch from a reply, or continue in a new chat, on Antigravity.** The new `(Fork) …` chat opens with your edited text in the message box, and the original stays as it was. agy cannot copy a conversation, so the new chat sends the turns before that point to Antigravity as text with your first message: your prompts and its replies, without tool output or images, up to 64,000 characters of whole turns. A notice says so when the new chat opens, and the earlier turns do not appear in the new chat's transcript or title.
+- **Plan mode, Steer and `/compact` with a Gemini API key.** A key chat now runs on the agy CLI too, with the modes it offers: Agent mode, Accept edits, Plan mode and Auto accept. A Google sign-in adds the CLI's own Auto mode.
+- **The Gemini API key card links to AI Studio** and says what a free key means.
+
+### Changed
+
+- **AFK Pilot no longer downloads the Antigravity server.** Google sign-in and key chats both run on the agy CLI, and a key chat keeps its own CLI settings, so the key never changes your Google chats' settings. The key reaches agy as `GEMINI_API_KEY`, so commands the agent runs can read it, as they could in your terminal; a `GEMINI_API_KEY` from your environment is no longer passed on. Chats the server started reopen on the CLI, history lists both, and AFK Pilot removes the server copy it installed, only where its folder holds nothing else.
+- **A phone linked to a desk finds the agy CLI's Google sign-in** in the operating system's credential store as well as in its token files.
+- **The usage meter reads the CLI's `/usage`** for Google chats on agy 1.5.8 and later, and the context meter starts at the CLI's 1,048,576-token window until the first usage update.
+
 ## 4.17.3 — 2026-11-22
 
 **Google as a third voice option, Google's agy CLI installed and kept current with Auto accept, and AFK Pilot's own Codex follows the latest release.**
 
 ### Added
 
-- **Dictate with Google.** Settings → Voice offers Google beside xAI and OpenAI, with a Gemini API key: the one already saved for Antigravity, one set in **Google voice API key**, or `GEMINI_API_KEY` / `GOOGLE_API_KEY` in the project's `.env` or the host environment. Auto picks Google for Antigravity chats, OpenAI for Codex and xAI for the rest; when that one has no credential, it tries xAI, OpenAI, then Google. A Google sign-in or a Google AI subscription is not a key; the row links to AI Studio and explains which key to use: a free key works, but on Google's free tier Google may use your audio to improve its products. When Google refuses a key, the mic says why: a key Google does not accept, or a project out of credits or over its spending cap. Dictation works on the desk and from a phone; the key is set on the desk.
-- **AFK Pilot installs Google's agy CLI and keeps it current.** With a Google sign-in, your next new Antigravity chat installs the CLI with Google's own installer, with progress in Settings → Providers, which also shows its version. From the next AFK Pilot update on, it runs `agy update` once after each update.
+- **Dictate with Google.** Settings → Voice offers Google beside xAI and OpenAI, with a Gemini API key: the one already saved for Antigravity, one set in **Google voice API key**, or `GEMINI_API_KEY` / `GOOGLE_API_KEY` in the `.env` of the chat's working folder or the host environment. Auto picks Google for Antigravity chats, OpenAI for Codex and xAI for the rest; when that one has no credential, it tries xAI, OpenAI, then Google. A Google sign-in or a Google AI subscription is not a key; the row links to AI Studio and explains which key to use: a free key works, but on Google's free tier Google may use your audio to improve its products. When Google refuses a key, the mic says why: a key Google does not accept, or a project out of credits or over its spending cap. Dictation works on the desk and from a phone. The Google voice key is set on the desk; an Antigravity key can also be pasted from a phone when you connect Antigravity.
+- **AFK Pilot installs Google's agy CLI and keeps it current.** With a Google sign-in, Google setup in Settings → Providers or your next new Antigravity chat installs the CLI with Google's own installer, with progress in Settings → Providers, which also shows its version. From the next AFK Pilot update on, it runs `agy update` once after each update.
 - **Auto accept on the agy CLI.** It approves each tool request once and never saves an allow rule; plan reviews still wait for you. A remembered Auto accept applies to new CLI chats.
 
 ### Changed
 
-- **AFK Pilot's own copy of Codex follows Codex's latest release**, checked against the release's SHA-256 and never moved to an older version. A new install takes the latest release; after each AFK Pilot update it checks once for a newer one and fetches it in the background while your chats keep running. A Codex you installed yourself is never updated in the background; Providers offers an update when it is older than the newest release AFK Pilot knows of.
+- **AFK Pilot's own copy of Codex follows Codex's latest release**, checked against the release's SHA-256 and never moved to an older version. A new install takes the latest release, or the release AFK Pilot ships with when GitHub cannot be reached; after each AFK Pilot update it checks once for a newer one and fetches it in the background while your chats keep running. A Codex you installed yourself is never updated in the background; Providers offers an update when it is older than the newest release AFK Pilot knows of.
 - **The README leads with the six agents**, with a comparison and a section for each.
 
 ## 4.17.2 — 2026-11-21
