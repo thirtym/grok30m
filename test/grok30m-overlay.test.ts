@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import {
   GROK30M_OVERLAY_PATHS,
   SIDEBAR_TAB_METHODS,
+  alignL10nBundles,
   applyGrok30mFile,
 } from "../src/grok30m-overlay";
 
@@ -154,7 +155,7 @@ describe("Grok30m overlay", () => {
   });
 
   it("stamps the community tags the sync still has to cross", () => {
-    for (const tag of ["v4.17.2", "v4.18.0", "v5.0.0", "v5.2.2"]) {
+    for (const tag of ["v4.17.2", "v4.17.13", "v4.18.0", "v5.0.0", "v5.2.2"]) {
       for (const rel of GROK30M_OVERLAY_PATHS) {
         const src = show(tag, rel);
         if (src === undefined) continue;
@@ -169,6 +170,39 @@ describe("Grok30m overlay", () => {
       expect(stamped, tag).toContain('useSessionsSidebar() ? "" :');
       if (tag !== "v4.17.2") expect(stamped, tag).toContain('l10n("Session history")');
     }
+  });
+
+  it("names the settings page Grok30m once community wraps titles in l10n", () => {
+    const src = show("v4.17.13", "media/settings.js");
+    if (src === undefined) return;
+    const stamped = applyGrok30mFile("media/settings.js", src);
+    expect(stamped).toContain('title: l10n("Grok30m")');
+    expect(stamped).toContain('title: l10n("Community releases")');
+    expect(stamped).toContain('description: l10n("phuryn/grok-build-vscode — the build this fork tracks.")');
+    expect(stamped).toContain('actionLabel: l10n("Open")');
+    expect(stamped).not.toContain('l10n("This extension")');
+    expect(stamped).not.toContain('l10n("AFK Pilot extension")');
+    expect(applyGrok30mFile("media/settings.js", stamped)).toBe(stamped);
+  });
+
+  it("puts fork sentences into every language bundle and drops unused ones", () => {
+    const aligned = alignL10nBundles(
+      ["Open", "Grok30m", "Based on community"],
+      {
+        "bundle.l10n.json": { "This extension": "This extension", Open: "Open" },
+        "bundle.l10n.zh-cn.json": { "This extension": "此扩展", Open: "打开" },
+      },
+    );
+    expect(aligned["bundle.l10n.json"]).toEqual({
+      "Based on community": "Based on community",
+      Grok30m: "Grok30m",
+      Open: "Open",
+    });
+    expect(aligned["bundle.l10n.zh-cn.json"]).toEqual({
+      "Based on community": "Based on community",
+      Grok30m: "Grok30m",
+      Open: "打开",
+    });
   });
 
   it("keeps community's mode payload and still posts it to the session tab", () => {

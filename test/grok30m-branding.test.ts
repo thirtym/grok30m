@@ -65,7 +65,9 @@ describe("Grok30m identity", () => {
       expect(title, cmd.command).toMatch(/Grok30m/);
     }
     const settings = readFileSync(path.join(root, "media", "settings.js"), "utf8");
-    expect(settings).toContain('title: "Grok30m"');
+    expect(
+      settings.includes('title: "Grok30m"') || settings.includes('l10n("Grok30m")'),
+    ).toBe(true);
     expect(settings).not.toContain('title: "This extension"');
     expect(settings).not.toContain("Community Grok Build");
     expect(sidebar).toContain("Grok30m Settings");

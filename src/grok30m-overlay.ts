@@ -158,10 +158,16 @@ function applyChat(src: string): string {
   return src;
 }
 
-const SETTINGS_ROWS = `    {
+function settingsLabel(localized: boolean, english: string): string {
+  return localized ? `l10n(${JSON.stringify(english)})` : JSON.stringify(english);
+}
+
+function settingsRows(localized: boolean): string {
+  const t = (english: string) => settingsLabel(localized, english);
+  return `    {
       id: "aboutCommunityBase",
       category: "about",
-      title: "Based on community",
+      title: ${t("Based on community")},
       kind: "status",
       visible: (s, env) => !remoteAbout(s, env) && !!(s && s.communityBase),
       describe: (s) => {
@@ -181,22 +187,49 @@ const SETTINGS_ROWS = `    {
       id: "aboutCommunityReleases",
       category: "about",
       icon: "github",
-      title: "Community releases",
-      description: "phuryn/grok-build-vscode — the build this fork tracks.",
+      title: ${t("Community releases")},
+      description: ${t("phuryn/grok-build-vscode — the build this fork tracks.")},
       kind: "action",
-      actionLabel: "Open",
+      actionLabel: ${t("Open")},
       href: "https://github.com/phuryn/grok-build-vscode/releases",
       visible: (s, env) => !remoteAbout(s, env),
     },
 `;
+}
 
 function applySettings(src: string): string {
+  // 4.17.13 evaluates settings copy through l10n(). Earlier files have no l10n
+  // in scope, so wrapping those strings would throw when the page loads.
+  const localized = src.includes("l10n(");
   src = rename(
     src,
     '(s && s.hostKind === "desktop") ? "Grok Build Desktop" : "Grok Build extension"',
     '(s && s.hostKind === "desktop") ? "Grok Build Desktop" : "Grok30m"',
   );
   src = rename(src, 'title: "This extension"', 'title: "Grok30m"');
+  if (localized) {
+    src = rename(
+      src,
+      '(s && s.hostKind === "desktop") ? "Grok Build Desktop" : l10n("AFK Pilot extension")',
+      '(s && s.hostKind === "desktop") ? "Grok Build Desktop" : l10n("Grok30m")',
+    );
+    src = rename(src, 'title: l10n("This extension")', 'title: l10n("Grok30m")');
+    src = rename(src, 'title: "Based on community"', 'title: l10n("Based on community")');
+    src = rename(src, 'title: "Community releases"', 'title: l10n("Community releases")');
+    src = rename(
+      src,
+      'description: "phuryn/grok-build-vscode — the build this fork tracks."',
+      'description: l10n("phuryn/grok-build-vscode — the build this fork tracks.")',
+    );
+    src = rename(
+      src,
+      `actionLabel: "Open",
+      href: "https://github.com/phuryn/grok-build-vscode/releases",`,
+      `actionLabel: l10n("Open"),
+      href: "https://github.com/phuryn/grok-build-vscode/releases",`,
+    );
+  }
+  const rows = settingsRows(localized);
   src = whenMissing(
     src,
     'id: "aboutCommunityBase"',
@@ -206,7 +239,7 @@ function applySettings(src: string): string {
       id: "aboutGrokCli",`,
     `      get: (s) => versionLabel(s && s.extVersion),
     },
-${SETTINGS_ROWS}    {
+${rows}    {
       id: "aboutGrokCli",`,
     "aboutCommunityBase",
   );
@@ -1098,4 +1131,21 @@ function applyWebviewUiTest(src: string): string {
       'expect(aboutSurface(h).textContent).toContain("This extension")',
       'expect(aboutSurface(h).textContent).toContain("Grok30m")',
     );
+}
+
+/** Panel bundles must list exactly the sentences the pages pass to l10n(). */
+export function alignL10nBundles(
+  keys: readonly string[],
+  bundles: Readonly<Record<string, Readonly<Record<string, string>>>>,
+): Record<string, Record<string, string>> {
+  const sorted = [...keys].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const aligned: Record<string, Record<string, string>> = {};
+  for (const [file, bundle] of Object.entries(bundles)) {
+    aligned[file] = Object.fromEntries(sorted.map((key) => {
+      if (file === "bundle.l10n.json") return [key, key];
+      const current = bundle[key];
+      return [key, typeof current === "string" && current.trim() ? current : key];
+    }));
+  }
+  return aligned;
 }

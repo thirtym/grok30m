@@ -11,7 +11,7 @@
  * Git + gh.
  */
 import { createRequire } from "node:module";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -285,6 +285,32 @@ function reapplyOverlay(applyGrok30mFile, overlayPaths) {
   if (changed.length) console.log(`Reapplied Grok30m overlay:\n${changed.join("\n")}`);
 }
 
+function alignPanelBundles(alignL10nBundles) {
+  const extractPath = path.join(root, "scripts", "l10n-extract.cjs");
+  const dir = path.join(root, "l10n");
+  if (!existsSync(extractPath) || !existsSync(dir)) return;
+  const { collect } = require(extractPath);
+  const { keys, problems } = collect();
+  if (problems.length) {
+    throw new Error(`Grok30m l10n keys are not string literals:\n${problems.join("\n")}`);
+  }
+  const bundles = {};
+  for (const name of readdirSync(dir)) {
+    if (!/^bundle\.l10n(\.[a-z-]+)?\.json$/.test(name)) continue;
+    bundles[name] = JSON.parse(readFileSync(path.join(dir, name), "utf8"));
+  }
+  if (!bundles["bundle.l10n.json"]) return;
+  const aligned = alignL10nBundles(keys, bundles);
+  const changed = [];
+  for (const [name, value] of Object.entries(aligned)) {
+    const abs = path.join(dir, name);
+    if (JSON.stringify(JSON.parse(readFileSync(abs, "utf8"))) === JSON.stringify(value)) continue;
+    writeFileSync(abs, `${JSON.stringify(value, null, 2)}\n`);
+    changed.push(`l10n/${name}`);
+  }
+  if (changed.length) console.log(`Aligned panel translations:\n${changed.join("\n")}`);
+}
+
 function applySync(decision) {
   if (decision.action !== "sync") {
     console.log(`Already on community ${decision.base}.`);
@@ -330,6 +356,7 @@ function applySync(decision) {
   keepOurWorkflows();
   git(["commit", "--no-edit"]);
   reapplyOverlay(mods.applyGrok30mFile, overlayPaths);
+  if (typeof mods.alignL10nBundles === "function") alignPanelBundles(mods.alignL10nBundles);
   bumpSources(decision.communityVersion, decision.grokVersion, mods);
   execFileSync("npm", ["version", decision.grokVersion, "--no-git-tag-version", "--allow-same-version"], {
     cwd: root,
