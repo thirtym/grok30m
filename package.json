@@ -1,21 +1,21 @@
 {
-  "name": "grok30m",
-  "displayName": "Grok30m",
-  "description": "Grok30m — fork of the community Grok Build VS Code client with Claude-style editor tabs, dedicated Sessions sidebar, and auto-hide for automated sessions. Requires the Grok Build CLI plus SuperGrok, X Premium+, or an xAI API key. Based on Pawel Huryn's grok-build-vscode. Not affiliated with or endorsed by xAI.",
-  "version": "2.1.45",
-  "publisher": "grok30m",
+  "name": "grok-vscode-phuryn",
+  "displayName": "AFK Pilot: Grok Build, Muse Code, Antigravity, Claude Code, Codex, DeepSeek & more",
+  "description": "Six coding agents in one window: Grok Build (Grok 4.7), Muse Code (Muse Wonder), Google Antigravity (Gemini 4 Neon), Claude Code (Opus 5.5), Codex (GPT-6.2 Sol) and DeepSeek (V4 Pro). Remote Control from your phone, steering mid-turn, one compaction limit for every agent, voice control, parallel sessions, images and videos, Mermaid diagrams, and LaTeX. Works with SuperGrok, X Premium+, and xAI API key. Fair Source (FSL-1.1-MIT). Not affiliated with or endorsed by SpaceXAI (formerly xAI), Meta, Google, Anthropic, OpenAI or DeepSeek.",
+  "version": "4.17.14",
+  "publisher": "PawelHuryn",
   "author": {
-    "name": "Grok30m contributors",
-    "url": "https://github.com/thirtym/grok30m"
+    "name": "Paweł Huryn",
+    "url": "https://www.productcompass.pm"
   },
   "license": "FSL-1.1-MIT",
-  "homepage": "https://github.com/thirtym/grok30m",
+  "homepage": "https://afkpilot.com",
   "bugs": {
-    "url": "https://github.com/thirtym/grok30m/issues"
+    "url": "https://github.com/phuryn/grok-build-vscode/issues"
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/thirtym/grok30m.git"
+    "url": "https://github.com/phuryn/grok-build-vscode"
   },
   "engines": {
     "vscode": "^1.106.0"
@@ -60,12 +60,7 @@
   "main": "./out/extension.js",
   "l10n": "./l10n",
   "activationEvents": [
-    "onStartupFinished",
-    "onView:grok.sessions",
-    "onWebviewPanel:grok.panel",
-    "onCommand:grok.panel.open",
-    "onCommand:grok.sidebar.open",
-    "onCommand:grok.checkForUpdates"
+    "onStartupFinished"
   ],
   "contributes": {
     "viewsContainers": {
@@ -101,24 +96,14 @@
         {
           "type": "webview",
           "id": "grok.chat",
-          "name": "%views.grok.chat.name%",
-          "when": "config.grok.preferredLocation == 'sidebar' || !config.grok.sessionsSidebar"
+          "name": "%views.grok.chat.name%"
         }
       ],
       "grokProjects": [
         {
           "type": "webview",
           "id": "grok.projects",
-          "name": "%views.grok.projects.name%",
-          "when": "!config.grok.sessionsSidebar"
-        }
-      ],
-      "grokPrimary": [
-        {
-          "type": "webview",
-          "id": "grok.sessions",
-          "name": "%views.grok.sessions.name%",
-          "when": "config.grok.sessionsSidebar"
+          "name": "%views.grok.projects.name%"
         }
       ]
     },
@@ -251,18 +236,6 @@
         "command": "grok.composerPreviousLine",
         "title": "%commands.grok.composerPreviousLine.title%",
         "category": "%commands.afkPilot.category%"
-      },
-      {
-        "command": "grok.panel.open",
-        "title": "%commands.grok.panel.open.title%"
-      },
-      {
-        "command": "grok.sidebar.open",
-        "title": "%commands.grok.sidebar.open.title%"
-      },
-      {
-        "command": "grok.checkForUpdates",
-        "title": "%commands.grok.checkForUpdates.title%"
       }
     ],
     "keybindings": [
@@ -521,13 +494,7 @@
         },
         "grok.autoCompactAt": {
           "type": "number",
-          "enum": [
-            200000,
-            300000,
-            400000,
-            500000,
-            750000
-          ],
+          "enum": [200000, 300000, 400000, 500000, 750000],
           "default": 300000,
           "scope": "machine",
           "description": "%configuration.grok.autoCompactAt.description%"
@@ -659,34 +626,6 @@
           "type": "string",
           "default": "",
           "description": "%configuration.grok.deepseekPath.description%"
-        },
-        "grok.autoUpdate": {
-          "type": "boolean",
-          "default": true,
-          "markdownDescription": "%configuration.grok.autoUpdate.markdownDescription%"
-        },
-        "grok.preferredLocation": {
-          "type": "string",
-          "enum": [
-            "panel",
-            "sidebar"
-          ],
-          "enumDescriptions": [
-            "%configuration.grok.preferredLocation.enumDescriptions.0%",
-            "%configuration.grok.preferredLocation.enumDescriptions.1%"
-          ],
-          "default": "panel",
-          "description": "%configuration.grok.preferredLocation.description%"
-        },
-        "grok.sessionsSidebar": {
-          "type": "boolean",
-          "default": true,
-          "description": "%configuration.grok.sessionsSidebar.description%"
-        },
-        "grok.hideAutoSessions": {
-          "type": "boolean",
-          "default": true,
-          "description": "%configuration.grok.hideAutoSessions.description%"
         }
       }
     }
@@ -782,8 +721,5 @@
     "extract-zip": {
       "yauzl": "^3.4.0"
     }
-  },
-  "extensionKind": [
-    "workspace"
-  ]
+  }
 }
